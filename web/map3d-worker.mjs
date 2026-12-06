@@ -1,4 +1,4 @@
-import { Map3DView } from "./map3d.mjs?v=gas-forecourts-1";
+import { Map3DView } from "./map3d.mjs?v=3d-startup-2";
 import { MapView } from "./map.mjs?v=gas-forecourts-1";
 import { SpatialGrid, pointBounds } from "./spatial-grid.mjs";
 

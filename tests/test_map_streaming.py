@@ -11,14 +11,26 @@ class MapStreamingTests(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
 
-    def test_static_cache_policy_revalidates_html_and_immutably_caches_fingerprints(self):
+    def test_static_cache_policy_revalidates_html_and_application_scripts(self):
         html = self.client.get("/")
         self.assertEqual(html.status_code, 200)
         self.assertIn("no-cache", html.headers["cache-control"])
-        asset = self.client.get("/app.mjs?v=cache-test")
-        self.assertEqual(asset.status_code, 200)
-        self.assertIn("immutable", asset.headers["cache-control"])
-        plain_asset = self.client.get("/app.mjs")
+        for path in ("/app.mjs", "/app.mjs?v=cache-test",
+                     "/map3d.mjs?v=cache-test", "/collision-lines.mjs?v=cache-test",
+                     "/map3d-worker.mjs?v=cache-test"):
+            with self.subTest(path=path):
+                asset = self.client.get(path)
+                self.assertEqual(asset.status_code, 200)
+                self.assertEqual(asset.headers["cache-control"], "no-cache")
+                revalidated = self.client.get(path, headers={"If-None-Match": asset.headers["etag"]})
+                self.assertEqual(revalidated.status_code, 304)
+        for path in ("/style.css?v=cache-test",
+                     "/vendor/polygon-clipping/polygon-clipping.mjs?v=cache-test"):
+            with self.subTest(path=path):
+                asset = self.client.get(path)
+                self.assertEqual(asset.status_code, 200)
+                self.assertIn("immutable", asset.headers["cache-control"])
+        plain_asset = self.client.get("/style.css")
         self.assertIn("max-age=3600", plain_asset.headers["cache-control"])
 
     def test_session_count_is_exposed_with_the_active_limit(self):

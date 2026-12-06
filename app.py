@@ -77,7 +77,8 @@ async def static_cache_policy(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/"):
         return response
-    if path == "/" or path.endswith(".html") or not path:
+    if (path == "/" or path.endswith(".html") or not path
+            or (path.endswith(".mjs") and not path.startswith("/vendor/"))):
         response.headers["Cache-Control"] = "no-cache"
     elif request.url.query:
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"

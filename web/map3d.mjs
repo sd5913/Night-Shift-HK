@@ -299,7 +299,7 @@ export class Map3DView {
       this.boundaryScene.add(this.overlays);
       this.overlayKey = null;
       this.buildMarkers();
-      this.detailWorker = new Worker(new URL("./map3d-worker.mjs?v=gas-forecourts-1", import.meta.url), { type: "module" });
+      this.detailWorker = new Worker(new URL("./map3d-worker.mjs?v=3d-startup-2", import.meta.url), { type: "module" });
       this.curbWorkerPending = Boolean(this.roadBuildTask);
       this.detailWorker.postMessage({ type: "init", map: this.data,
         edges: this.elevation ? this.groundMap.unique.filter(isSurfaceRoad)
@@ -324,7 +324,7 @@ export class Map3DView {
         this.canvas.dispatchEvent(new CustomEvent("renderererror", { detail: event.message }));
       };
       if (this.stream) {
-        this.cityWorker = new Worker(new URL("./map3d-worker.mjs?v=gas-forecourts-1", import.meta.url), { type: "module" });
+        this.cityWorker = new Worker(new URL("./map3d-worker.mjs?v=3d-startup-2", import.meta.url), { type: "module" });
         this.cityWorker.onmessage = ({ data }) => this.receiveCityOverlaps(data);
         this.cityWorker.onerror = event => {
           console.error("3D city worker failed", event.message);

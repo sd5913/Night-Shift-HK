@@ -26,7 +26,7 @@ test("stationary HUD avoids redundant animation-frame updates", async ({ page })
 test("off-camera citizens do not create scene objects and return when the camera turns", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=3d-startup-2");
     const THREE = await import("/vendor/three/three.module.min.js");
     const lens = new THREE.PerspectiveCamera(60, 1, .1, 2000);
     lens.position.set(0, 3, 10);
@@ -70,7 +70,7 @@ test("off-camera citizens do not create scene objects and return when the camera
 test("distant transport instances are culled without losing their signs", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=3d-startup-2");
     const THREE = await import("/vendor/three/three.module.min.js");
     const view = Object.assign(Object.create(Map3DView.prototype), {
       data: { transport: [{ kind: "taxi", point: [0, 0] }, { kind: "taxi", point: [1000, 0] }],
@@ -104,7 +104,7 @@ test("distant transport instances are culled without losing their signs", async 
 test("MTR signs batch identical face materials without changing their surfaces", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=3d-startup-2");
     const { SpatialGrid, pointBounds } = await import("/spatial-grid.mjs");
     const THREE = await import("/vendor/three/three.module.min.js");
     const nodes = { a: [-20, 0], b: [80, 0] };
@@ -177,7 +177,7 @@ test("sustained 3D driving has no application-wide freezes", async ({ page }, te
     window.freezeFrame = requestAnimationFrame(sample);
   });
   await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=3d-startup-2");
     for (const name of ["refreshGroundDetail", "uploadGroundDetail"]) {
       const original = Map3DView.prototype[name];
       Map3DView.prototype[name] = function (...args) {
@@ -279,7 +279,7 @@ for (const offscreen of [true, false]) {
     }
     await page.goto("/");
     const result = await page.evaluate(async () => {
-      const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+      const { Map3DView } = await import("/map3d.mjs?v=3d-startup-2");
       const [data, stops] = await Promise.all(["/api/map", "/api/stops"].map(url =>
         fetch(url).then(response => response.json())));
       data.elevation = null; // The elevation path uses static culled geometry, not this legacy texture worker.

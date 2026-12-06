@@ -13,6 +13,8 @@ Game Demo(Only MongKok and less features): https://night-shift-hk.onrender.com/
 
 ## Quick start
 
+One click run command package available in Release.
+
 Python 3.11 or newer is required.
 
 ### macOS / Linux
@@ -39,6 +41,10 @@ Map assets, JavaScript libraries and visual assets are packaged locally. Playing
 does not require map keys or live map services. The 3D view requires WebGL 2;
 if WebGL 2 is unavailable, use the 2D view or allow 3D to fall back in a
 supported browser.
+
+Application scripts revalidate on page loads to avoid mixing cached modules
+from different releases. After updating Python server code, restart the server
+and reload the page.
 
 ## Controls
 
