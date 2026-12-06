@@ -39,6 +39,35 @@ Map data, JavaScript libraries and visual assets are packaged locally; playing
 does not require map keys, external tiles or live geocoding. The 3D view requires
 WebGL 2; if it fails, the game reports the error and falls back to 2D.
 
+## Desktop downloads
+
+The **Build desktop downloads** GitHub Actions workflow builds separate
+Windows, Apple Silicon macOS and Intel macOS ZIP artifacts when triggered
+manually, or when the workflow file changes on `expend-map-full-kowloon`.
+Artifacts expire after one day.
+Check your GitHub Actions allowance before running it: builds, particularly
+macOS builds, may consume paid minutes or storage.
+
+Extract the ZIP before starting. On Windows, open `Night-Shift-HK.exe`; on
+macOS, open `Play Night Shift HK.command`. The launcher starts a local server
+and opens the game in your browser when it is ready. Leave the launcher window
+open while playing; press Ctrl+C or close it to stop. Python is included and
+no game server or internet connection is needed. Startup can take more than a
+minute and the download includes the offline map. Unsigned downloads may show
+Windows or macOS security warnings.
+
+To build on the target operating system, install `requirements-desktop.txt`
+and run:
+
+```sh
+python -m PyInstaller --noconfirm --clean --onedir --name Night-Shift-HK --collect-submodules uvicorn --add-data "data:data" --add-data "web:web" --add-data "tools/prepare_road_geometry.mjs:tools" desktop.py
+```
+
+The result is in `dist/Night-Shift-HK/`. On macOS, copy
+`tools/Play Night Shift HK.command` into that folder and make it executable
+before distributing it. Build separately on each target platform and
+architecture.
+
 ## Play
 
 | Control | Action |

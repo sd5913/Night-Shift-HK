@@ -1,0 +1,44 @@
+name: Build desktop downloads
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - expend-map-full-kowloon
+    paths:
+      - .github/workflows/desktop-build.yml
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          - os: macos-15
+            name: macos-apple-silicon
+          - os: macos-15-intel
+            name: macos-intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-desktop.txt
+      - run: python -m unittest tests.test_desktop
+      - run: python -m PyInstaller --noconfirm --clean --onedir --name Night-Shift-HK --collect-submodules uvicorn --add-data "data:data" --add-data "web:web" --add-data "tools/prepare_road_geometry.mjs:tools" desktop.py
+      - if: runner.os == 'macOS'
+        run: cp "tools/Play Night Shift HK.command" dist/Night-Shift-HK/ && chmod +x "dist/Night-Shift-HK/Play Night Shift HK.command"
+      - run: python tools/smoke_desktop.py
+      - if: runner.os == 'Windows'
+        run: python -c "import shutil; shutil.make_archive('Night-Shift-HK-${{ matrix.name }}', 'zip', 'dist', 'Night-Shift-HK')"
+      - if: runner.os == 'macOS'
+        run: ditto -c -k --sequesterRsrc --keepParent dist/Night-Shift-HK "Night-Shift-HK-${{ matrix.name }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Night-Shift-HK-${{ matrix.name }}
+          path: Night-Shift-HK-${{ matrix.name }}.zip
+          if-no-files-found: error
+          retention-days: 1

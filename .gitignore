@@ -7,3 +7,6 @@ test-results/
 playwright-report/
 .map-cache/
 .DS_Store
+build/
+dist/
+Night-Shift-HK.spec
