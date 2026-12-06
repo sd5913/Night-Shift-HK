@@ -155,7 +155,8 @@ export class MapView {
     }
     if (this.indexedShapes !== this.data.backdrop) {
       this.indexedShapes = this.data.backdrop;
-      this.shapeIndex = new SpatialGrid(this.data.backdrop, shape => pointBounds(shape.points));
+      if (this.shapeIndex) this.shapeIndex.update(this.data.backdrop);
+      else this.shapeIndex = new SpatialGrid(this.data.backdrop, shape => pointBounds(shape.points));
       this.loadedShapeIds = new Set(this.data.backdrop.map(shape => shape.id));
     }
     if (this.data.overview && !this.overviewIndex)

@@ -546,6 +546,23 @@ test("single-cell spatial queries deduplicate and return independent arrays", ()
   assert.deepEqual(grid.query([-1, -1, 1, 1]), [near]);
 });
 
+test("spatial updates preserve rebuilt query results across additions, replacement, removal and reordering", () => {
+  const shape = (id, x) => ({ id, points: [[x, -2], [x + 40, 35]] });
+  const first = shape(1, -5), second = shape(2, 8), replacement = shape(1, 80);
+  const grid = new SpatialGrid([first, second], item => pointBounds(item.points), 32);
+  for (const items of [[second, first], [replacement, second, second], [second], []]) {
+    grid.update(items);
+    const rebuilt = new SpatialGrid(items, item => pointBounds(item.points), 32);
+    for (const bounds of [[-10, -10, 130, 40], [0, 0, 1, 1], [80, -2, 121, 36]]) {
+      const result = grid.query(bounds);
+      assert.deepEqual(result, rebuilt.query(bounds));
+      result.length = 0;
+      assert.deepEqual(grid.query(bounds), rebuilt.query(bounds));
+    }
+  }
+  assert.equal(grid.cells.size, 0);
+});
+
 test("rain footprint indexing narrows candidates without changing surfaces at boundaries", () => {
   const footprints = Array.from({ length: 100 }, (_, i) => ({
     id: i, kind: "building", points: [[i * 10, 0], [i * 10 + 5, 0],
@@ -566,6 +583,121 @@ test("rain footprint indexing narrows candidates without changing surfaces at bo
     assert.deepEqual(view.rainCoverAt(x, z, surface), expected);
   }
   assert(improved.query([2, 2, 2, 2]).length < old.query([2, 2, 2, 2]).length / 4);
+});
+
+test("rain footprint changes leave distant particles and cached tile volumes untouched", () => {
+  const building = (id, x) => ({ id, kind: "building",
+    points: [[x, 0], [x + 10, 0], [x + 10, 10], [x, 10]], building: { height: 10 } });
+  const near = building(1, 0), far = building(2, 1000), volume = {};
+  const tile = { bounds: [0, 0, 24, 24], volume, drops: [], count: 0 };
+  let checks = 0;
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: { backdrop: [near] }, rainTiles: new Map([["0:0", tile]]), rainDrops: [], ripples: [],
+    rainSurfaceAt() { checks++; return { height: 0 }; },
+  });
+  view.refreshRainFootprints();
+  view.updateRainFootprints(Infinity);
+  tile.volume = volume;
+  const drop = { active: true, x: 5, z: 5, y: 20, tile, surface: { height: 10 },
+    surfaceRevision: tile.surfaceRevision };
+  tile.drops = view.rainDrops = [drop]; tile.count = 1;
+  const index = view.rippleBlockedFootprintIndex;
+  view.data.backdrop = [near, far];
+  view.refreshRainFootprints();
+  view.updateRainFootprints(Infinity);
+  assert.equal(view.rippleBlockedFootprintIndex, index, "the index should update in place");
+  assert.equal(tile.volume, volume, "unaffected volumes must not be invalidated");
+  assert.equal(checks, 0, "a distant arrival must not recheck active nearby particles");
+});
+
+test("rain footprint surface refreshes are bounded and survive replacement during queued work", () => {
+  const tile = { bounds: [0, 0, 24, 24], drops: [], count: 600 };
+  let checks = 0;
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: { backdrop: [] }, rainTiles: new Map([["0:0", tile]]), rainDrops: [], ripples: [],
+    rainSurfaceAt() { checks++; return { height: view.data.backdrop.length ? 10 : 0 }; },
+  });
+  view.refreshRainFootprints();
+  tile.drops = view.rainDrops = Array.from({ length: tile.count }, () =>
+    ({ active: true, x: 5, z: 5, y: 20, tile, surface: { height: 0 }, surfaceRevision: 0 }));
+  const roof = { id: 1, kind: "roof", points: [[0, 0], [24, 0], [24, 24], [0, 24]] };
+  view.data.backdrop = [roof];
+  view.refreshRainFootprints();
+  assert.equal(checks, 0, "a stream callback must not synchronously resurface all drops");
+  view.updateRainFootprints(Infinity);
+  assert(checks > 0 && checks <= 256, "one frame must bound surface refreshes");
+  view.data.backdrop = [];
+  view.refreshRainFootprints();
+  for (let frame = 0; frame < 10 && view.rainFootprintTask; frame++) view.updateRainFootprints(Infinity);
+  assert.equal(view.rainFootprintTask, null);
+  assert(tile.drops.every(drop => drop.surface.height === 0), "removal must invalidate even already-refreshed drops");
+});
+
+test("stream callbacks coalesce without copying the full backdrop to the terrain worker", () => {
+  const calls = [];
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: { backdrop: [] }, stream: { revision: 1 },
+    refreshRainFootprints() { calls.push("rain"); },
+    updateBoundaries() { calls.push("boundaries"); },
+    updateTransport() { calls.push("transport"); },
+    detailWorker: { postMessage() { throw new Error("full cached backdrop must not be cloned"); } },
+  });
+  view.onStreamUpdate(); view.onStreamUpdate();
+  assert.deepEqual(calls, [], "arrival callbacks must defer expensive renderer work");
+  view.processStreamUpdates(Infinity);
+  assert.deepEqual(calls, ["rain", "boundaries", "transport"]);
+  view.processStreamUpdates(Infinity);
+  assert.equal(calls.length, 3);
+});
+
+test("dirty rain surfaces stop distant drops at new roofs before queued refreshes finish", () => {
+  const tile = { bounds: [64, 0, 96, 32], drops: [], count: 2 };
+  const roof = { id: 1, kind: "roof", points: [[97, 0], [100, 0], [100, 10], [97, 10]] };
+  let checks = 0;
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: { bounds: [-200, -200, 200, 200], backdrop: [] }, elevation: null,
+    scene: new THREE.Scene(), lens: new THREE.PerspectiveCamera(48, 1.8, .3, 5000),
+    rainFootprintHeight: () => 10,
+    rainSurfaceAt() { checks++; return { height: view.data.backdrop.length ? 10 : 0, footprint: null }; },
+    updateRainTiles() {},
+  });
+  const previous = globalThis.matchMedia;
+  globalThis.matchMedia = () => ({ matches: false });
+  try { view.buildRain(); } finally { globalThis.matchMedia = previous; }
+  view.rainMaxHeight = 100;
+  view.rainTiles = new Map([["2:0", tile]]);
+  tile.drops = view.rainDrops = [11, 80].map(y => ({ tile, active: true, x: 98, z: 5, y,
+    vx: 0, vy: -20, vz: 0, length: 2, surface: { height: 0 }, surfaceElapsed: 0, surfaceRevision: 0 }));
+  view.rainFrustum.intersectsBox = view.rainFrustum.intersectsSphere = () => true;
+  view.refreshRainFootprints();
+  view.data.backdrop = [roof];
+  view.refreshRainFootprints();
+  view.updateRain(.1, true);
+  assert.equal(checks, 1, "only a dirty drop approaching a contact plane needs an immediate query");
+  assert.equal(tile.drops[0].active, false, "a drifting distant drop must not cross newly loaded cover");
+  assert.equal(tile.drops[1].surface.height, 0, "higher drops should wait for bounded background work");
+  Object.assign(tile.drops[0], { active: true, y: 11 });
+  view.data.backdrop = [];
+  view.refreshRainFootprints();
+  view.updateRain(.1, true);
+  assert.equal(tile.drops[0].surface.height, 0);
+  assert.equal(tile.drops[0].active, true, "removed cover must not cause ghost roof impacts");
+  for (const mesh of [view.rainMesh, view.rippleMesh]) {
+    mesh.geometry.dispose(); mesh.material.dispose();
+  }
+});
+
+test("rain invalidation includes ripple rings whose centers are outside changed cover", () => {
+  const ripple = { active: true, x: 10, z: 2, height: 0, radius: 1 };
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: { backdrop: [] }, rainTiles: new Map(), ripples: [ripple],
+    rainSurfaceAt: () => ({ height: 0 }), rainFootprintHeight: () => 10,
+  });
+  view.refreshRainFootprints();
+  view.data.backdrop = [{ id: 1, kind: "roof", points: [[11, 0], [13, 0], [13, 4], [11, 4]] }];
+  view.refreshRainFootprints();
+  view.updateRainFootprints(Infinity);
+  assert.equal(ripple.active, false);
 });
 
 function assertClosedBands(positions, data) {
@@ -903,17 +1035,156 @@ test("city workers process camera-local shapes and reject results from an old ca
   const messages = [], data = { backdrop: [front, distant] };
   const view = Object.assign(Object.create(Map3DView.prototype), {
     data, stream: { revision: 1 }, cityWorker: { postMessage(message) { messages.push(message); } },
+    cityGroups: new Map(), camera: { x: 0, y: 0 },
     groundMap: { spatialIndexes() { this.shapeIndex = new SpatialGrid(data.backdrop, shape => pointBounds(shape.points)); } },
     visualRegion: { key: "front", bounds: [0, -10, 200, 20], priority: () => 0 },
   });
   view.updateStreamedCity();
   assert.deepEqual(messages[0].backdrop, [front]);
   view.visualRegion = { key: "other", bounds: [450, -10, 550, 20], priority: () => 0 };
-  view.receiveCityOverlaps({ revision: "1:front", overlaps: [[1, []]] });
+  view.receiveCityOverlaps({ revision: messages[0].revision, overlaps: [[1, []]] });
   assert.equal(view.cityLayerOverlaps, undefined);
   view.updateStreamedCity();
-  assert.equal(messages[1].revision, "1:other");
+  assert.notEqual(messages[1].revision, messages[0].revision);
   assert.deepEqual(messages[1].backdrop, [distant]);
+});
+
+test("pending city workers preserve disjoint geometry work but cancel changed local dependencies", () => {
+  for (const x of [500, 125]) {
+    const building = (id, x) => ({ id, kind: "building", building: { height: 10 },
+      points: [[x, 0], [x + 10, 0], [x + 10, 10]] });
+    const front = building(1, 120), added = building(2, x);
+    let steps = 0, cancelled = false;
+    const view = Object.assign(Object.create(Map3DView.prototype), {
+      data: { backdrop: [front, added] }, stream: { revision: 2 },
+      camera: { x: 0, y: 0 }, cityGroups: new Map(), cityQueue: [], buildings: [],
+      cityWorker: { postMessage() {} },
+      cityTask: { shapes: [front], backdrop: [front], generator: {
+        next() { steps++; return { done: false }; }, return() { cancelled = true; },
+      } },
+    });
+    view.updateStreamedCity(0, Infinity);
+    assert.equal(cancelled, x === 125);
+    assert.equal(steps > 0, x === 500);
+  }
+});
+
+test("city construction does not start optional work after the shared deadline", () => {
+  let steps = 0;
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    stream: { revision: 1 }, cityTask: { generator: { next() { steps++; } } },
+  });
+  view.updateStreamedCity(0, 0);
+  assert.equal(steps, 0);
+});
+
+test("render reserves city construction time while rain surface refreshes remain queued", () => {
+  const previous = { performance: globalThis.performance, document: globalThis.document,
+    innerWidth: globalThis.innerWidth, innerHeight: globalThis.innerHeight };
+  let clock = 0;
+  Object.assign(globalThis, { performance: { now: () => clock },
+    document: { timeline: { currentTime: 0 } }, innerWidth: 1000, innerHeight: 700 });
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: {}, edges: new Map(), camera: {}, cameraDrag: true,
+    ground: { material: {} }, terrainTiles: [], boundaryOutline: new THREE.Group(),
+    directionLines: {}, taxi: new THREE.Group(), scene: { fog: {} },
+    lens: new THREE.PerspectiveCamera(), zoom: 1, chaseDistanceScale: 1,
+    cameraHeading: 0, orbitYaw: 0, orbitPitch: .5, cameraSmoothness: 0,
+    updateCameraHeading() {}, updateSkids() {}, updateGroundDetail() {}, updateQueueTaxis() {},
+    updateVisualInterest() {}, processStreamUpdates() {},
+    updateRainFootprints(deadline) { while (clock < deadline) clock += .25; },
+    updateStreamedCity(now, deadline) {
+      assert(clock < deadline, "rain refreshes must not consume the entire building budget");
+      throw new Error("reached city construction");
+    },
+  });
+  try {
+    assert.throws(() => view.render({ x: 0, y: 0, heading: 0 }, null, "en", null), /reached city construction/);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+});
+
+test("city overlap requests omit source-model arrays, cover and facade facilities", () => {
+  const ordinary = { id: 1, kind: "building", points: [[0, 0], [10, 0], [10, 10]],
+    building: { height: 10 }, facilities: Array(1000).fill({ name: "shop" }) };
+  const messages = [];
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: { backdrop: [ordinary, { ...ordinary, id: 2, building: { height: 10,
+      model: { positions: Array(10000).fill(0), indices: Array(10000).fill(0) } } },
+    { ...ordinary, id: 3, kind: "roof" }, { ...ordinary, id: 4, model_replaced: true },
+    { ...ordinary, id: 5, building: { height: 10, min_height: 5 } }] },
+    stream: { revision: 1 }, camera: { x: 0, y: 0 }, cityGroups: new Map(),
+    cityWorker: { postMessage(message) { messages.push(message); } },
+  });
+  view.updateStreamedCity(0, Infinity);
+  assert.equal(messages[0].backdrop.length, 1);
+  assert.equal(messages[0].backdrop[0].id, ordinary.id);
+  assert.equal(Object.hasOwn(messages[0].backdrop[0], "facilities"), false);
+  assert(JSON.stringify(messages[0]).length < 500);
+});
+
+test("city group replacements keep existing meshes visible until new geometry is finished", () => {
+  const shape = { id: 1, kind: "building", points: [[0, 0], [10, 0], [10, 10]] };
+  const old = new THREE.Mesh(new THREE.BufferGeometry()), replacement = new THREE.Mesh(new THREE.BufferGeometry());
+  let disposed = false;
+  old.geometry.addEventListener("dispose", () => { disposed = true; });
+  const scene = new THREE.Scene();
+  scene.add(old);
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: { backdrop: [shape] }, stream: { revision: 1 }, scene, camera: { x: 0, y: 0 },
+    cityGroups: new Map([["0:0", { signature: "old", meshes: [old], count: 1 }]]),
+    cityQueue: [], buildings: [old], cityLayerOverlaps: new Map(), cityOverlapRevision: 1,
+    cityGeometry: function* () { for (let step = 0; step < 16; step++) yield; scene.add(replacement); return [replacement]; },
+  });
+  view.updateStreamedCity(0, Infinity);
+  assert.equal(disposed, false);
+  assert.equal(old.parent, scene);
+  for (let frame = 1; frame < 5; frame++) view.updateStreamedCity(frame * 33, Infinity);
+  assert.equal(disposed, true);
+  assert.equal(old.parent, null);
+  assert.deepEqual(view.buildings, [replacement]);
+  replacement.geometry.dispose();
+});
+
+test("160 km/h city travel prepares buildings before visibility at 30 and 60 FPS despite camera changes", () => {
+  for (const rate of [30, 60]) {
+    const shape = { id: 1, kind: "building", points: [[300, 0], [310, 0], [310, 10]],
+      building: { height: 18 } };
+    const lens = new THREE.PerspectiveCamera(48, 1.8, .3, 5000);
+    const replies = [];
+    let now = -2, builds = 0, checked = 0;
+    const data = { backdrop: [shape] };
+    const view = Object.assign(Object.create(Map3DView.prototype), {
+      data, lens, scene: new THREE.Scene(), camera: { x: 0, y: 0 },
+      stream: { revision: 1, interest() {} }, cityGroups: new Map(), cityQueue: [], buildings: [],
+      groundMap: { spatialIndexes() { this.shapeIndex = new SpatialGrid(data.backdrop, item => pointBounds(item.points)); } },
+      cityWorker: { postMessage(message) { replies.push({ at: now + .85, message }); } },
+      updateBoundaries() {}, updateTransport() {},
+      cityGeometry: function* () { builds++; for (let step = 0; step < 16; step++) yield; return []; },
+    });
+    view.scene.fog = { far: 210 };
+    for (let frame = -rate * 2; frame < rate * 8; frame++) {
+      now = frame / rate;
+      const car = { x: Math.max(0, now) * 160 / 3.6, y: 0, heading: 0, speed: now < 0 ? 0 : 160 / 3.6 };
+      view.camera.x = car.x;
+      lens.position.set(car.x - 43, 24, 0); lens.lookAt(car.x + 6, 0, 0);
+      view.updateVisualInterest(car, now * 1000);
+      while (replies[0]?.at <= now) {
+        const { message } = replies.shift();
+        view.receiveCityOverlaps({ revision: message.revision, overlaps: [] }, now * 1000);
+      }
+      view.updateStreamedCity(now * 1000);
+      if (car.x >= 200 && car.x < 300) {
+        checked++;
+        assert(view.cityGroups.has("5:0"), `building 100 m ahead must be ready at ${rate} FPS`);
+      }
+      if (now >= 1 && view.visualRegion.priority(pointBounds(shape.points)) < 1000)
+        assert(view.cityGroups.has("5:0"), `building must be finished before entering visibility at ${rate} FPS`);
+    }
+    assert(checked > 0);
+    assert.equal(builds, 1, "camera-only changes must not restart the same building");
+  }
 });
 
 test("large source-building geometry yields before appending the whole model", () => {
@@ -1400,6 +1671,17 @@ function detailFixture() {
   });
   return { view, messages, uploads };
 }
+
+test("terrain worker updates carry only the requested tile's current footprint snapshot", () => {
+  const { view, messages } = detailFixture();
+  const near = { id: 1, points: [[10, 0], [20, 0], [20, 10]] };
+  view.data.backdrop = [near, { id: 2, points: [[1000, 0], [1010, 0], [1010, 10]] }];
+  view.stream.revision = 3;
+  view.updateGroundDetail({ x: 0, y: 0, speed: 0 });
+  assert.deepEqual(messages[0].backdrop, [near]);
+  assert.equal(messages[0].revision, 3);
+  assert.equal(messages[0].backdrop, view.pendingDetail.shapes);
+});
 
 test("terrain detail predicts high-speed and reverse travel without increasing resolution", () => {
   for (const [speed, slip, expected] of [[44.44, 0, [64, 0]], [-44.44, 0, [-64, 0]],

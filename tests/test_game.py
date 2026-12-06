@@ -471,7 +471,7 @@ class GameTests(unittest.TestCase):
         heading = self.session.heading
         point = (x + math.cos(heading) * 2, y + math.sin(heading) * 2)
         self.cmd("move", x=point[0], y=point[1], speed=2, heading=heading, dt=1)
-        self.assertLess(self.session.fuel, 100)
+        self.assertAlmostEqual(self.session.fuel, 100 - 2 * 0.003)
         self.assertEqual(self.session.elapsed, 1)
         self.cmd("pause", paused=True)
         self.cmd("move", x=point[0], y=point[1], speed=0, heading=heading, dt=0)
@@ -483,7 +483,7 @@ class GameTests(unittest.TestCase):
         x, y = self.session.point
         point = (x + math.cos(self.session.heading) * 2, y + math.sin(self.session.heading) * 2)
         self.cmd("move", x=point[0], y=point[1], speed=2, heading=self.session.heading, dt=1)
-        self.assertAlmostEqual(self.session.fuel, 100 - 2 * 0.006 * 0.75)
+        self.assertAlmostEqual(self.session.fuel, 100 - 2 * 0.003 * 0.75)
 
     def test_upgrades_recovery_refuel(self):
         self.cmd("upgrade", kind="efficiency")
@@ -502,7 +502,7 @@ class GameTests(unittest.TestCase):
         self.session.money = 100
         self.cmd("refuel")
         self.assertEqual(self.session.fuel, 100)
-        self.assertEqual(self.session.money, 50)
+        self.assertEqual(self.session.money, 0)
 
     def test_gas_stations_allow_refueling_and_upgrades(self):
         station = self.game.gas_stations[0]
@@ -515,6 +515,7 @@ class GameTests(unittest.TestCase):
 
         state = self.cmd("refuel")
         self.assertEqual(state["fuel"], 100)
+        self.assertEqual(self.session.money, 960)
         self.assertTrue(state["garage_ready"])
         self.cmd("upgrade", kind="engine")
         self.assertIn("engine-1", self.session.upgrades)

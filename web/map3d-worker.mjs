@@ -1,5 +1,5 @@
-import { Map3DView } from "./map3d.mjs?v=tunnel-local-fade-1";
-import { MapView } from "./map.mjs?v=destination-labels-1";
+import { Map3DView } from "./map3d.mjs?v=transport-paint-1";
+import { MapView } from "./map.mjs?v=smooth-loading-2";
 import { SpatialGrid, pointBounds } from "./spatial-grid.mjs";
 
 let view;
@@ -86,6 +86,10 @@ self.onmessage = ({ data }) => {
     self.postMessage({ type: "route", request: data.request, attributes,
       edgeStarts: geometry.userData.edgeStarts }, Object.values(attributes).map(attribute => attribute.array.buffer));
     return;
+  }
+  if (data.backdrop) {
+    view.data.backdrop = data.backdrop;
+    revision = data.revision ?? 0;
   }
   if (!view.data.elevation) view.updateDirections(data.x, data.y);
   let image = null;

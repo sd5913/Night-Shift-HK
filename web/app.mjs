@@ -1,5 +1,5 @@
 import { stepCar, RoadNetwork } from "./physics.mjs?v=gas-forecourts-1";
-import { MapView } from "./map.mjs?v=destination-labels-1";
+import { MapView } from "./map.mjs?v=smooth-loading-2";
 import { en, zh } from "./i18n.mjs?v=gas-service-1";
 import { describeTraits, describeCharges } from "./citizens.mjs?v=pedestrian-network-1";
 import { JunctionInput, junctionDirection, junctionShortcuts } from "./junction-input.mjs?v=junction-hud-1";
@@ -723,7 +723,7 @@ function updateUI() {
   const garageReady = state.garage_ready ?? state.depot_ready;
   $("recover").hidden = automaticGarage;
   $("recovery-help").hidden = automaticGarage;
-  $("refuel").disabled = busy || !garageReady || state.fuel >= 100 || state.money < Math.ceil((100 - state.fuel) * 0.5);
+  $("refuel").disabled = busy || !garageReady || state.fuel >= 100 || state.money < Math.ceil(100 - state.fuel);
   for (const id of ["recover", "recover-pause"]) {
     $(id).disabled = busy || Boolean(state.boarding) || (state.fuel <= 0 && Math.abs(state.speed) > 0.01);
   }
@@ -815,7 +815,7 @@ async function toggleView() {
   await new Promise(resolve => requestAnimationFrame(resolve));
   try {
     if (!map3d) {
-      const { Map3DView } = await import("./map3d.mjs?v=tunnel-local-fade-1");
+      const { Map3DView } = await import("./map3d.mjs?v=transport-paint-1");
       let roadCache = null;
       if (mapData.visualChunks && mapData.elevation) {
         const response = await fetch("/api/road-geometry");

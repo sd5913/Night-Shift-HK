@@ -86,6 +86,10 @@ The 2D view is a flat road map. The 3D view adds terrain, buildings, transport,
 rain and a chase camera. Both views share the same server-side road graph and
 driving restrictions.
 
+Streamed transport markers reuse their sign textures and materials across
+camera-region changes, avoiding repeated shader compilation. Replaced geometry
+is disposed immediately; shared paint is disposed when the 3D renderer closes.
+
 ### Fuel and upgrades
 
 The blue rest stop and orange gas-station markers provide fuel and a garage.

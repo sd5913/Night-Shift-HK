@@ -33,7 +33,7 @@ test("zoomed-out labels render on the expanded map and minimap", async ({ page }
   expect(places.overview_landmarks.some(label => label.category === "shop=mall")).toBe(true);
   expect(places.overview_landmarks.some(label => label.category === "railway=station")).toBe(true);
   const result = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=destination-labels-1");
+    const { MapView } = await import("/map.mjs?v=smooth-loading-2");
     const labels = [
       { id: "1", kind: "suburb", name: "Mong Kok", zh: "旺角", point: [0, 0] },
       { id: "2", category: "shop=mall", name: "Mall", zh: "商場", point: [100, 0] },
@@ -71,7 +71,7 @@ test("zoomed-out labels render on the expanded map and minimap", async ({ page }
 test("the active map marker uses the destination description", async ({ page }) => {
   await page.goto("/data-license.html");
   const texts = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=destination-labels-1");
+    const { MapView } = await import("/map.mjs?v=smooth-loading-2");
     const canvas = document.createElement("canvas");
     canvas.style.width = "400px"; canvas.style.height = "300px";
     document.body.append(canvas);
@@ -108,7 +108,7 @@ test("the map renders estate, car park, hotel and close-up block labels", async 
     expect(estate[0].zh).toBe(zh);
   }
   const result = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=destination-labels-1");
+    const { MapView } = await import("/map.mjs?v=smooth-loading-2");
     const labels = [
       { kind: "estate", name: "Sorrento", zh: "擎天半島", point: [0, 0] },
       { kind: "carpark", name: "Car Park", zh: "停車場", point: [100, 0] },

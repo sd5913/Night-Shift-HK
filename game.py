@@ -1725,7 +1725,7 @@ class Game:
             session.meter_units += max(distance_units, waiting_units)
             session.fare = urban_meter(session.meter_units) + session.extra_fare
         efficiency = (1, 0.85, 0.75, 0.65)[upgrade_level(session.upgrades, "efficiency")]
-        session.fuel = max(0, session.fuel - total_distance * 0.006 * efficiency)
+        session.fuel = max(0, session.fuel - total_distance * 0.003 * efficiency)
         if session.fuel <= 0 and session.phase == "onboard" and abs(session.speed) <= 0.01:
             session.money = round(session.money - 100, 1)
             offset = self.roads.radius(previous) + 0.8
@@ -1919,7 +1919,7 @@ class Game:
                 ):
                     raise RuleError("Cannot refuel while a passenger is in the taxi.")
                 raise RuleError("Stop at a gas station or the taxi rest stop to refuel.")
-            cost = math.ceil((100 - session.fuel) * 0.5)
+            cost = math.ceil(100 - session.fuel)
             if session.money < cost:
                 raise RuleError("Not enough earnings to fill the tank.")
             session.money -= cost
