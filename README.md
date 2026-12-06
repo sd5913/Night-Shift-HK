@@ -1,5 +1,5 @@
 # Night Shift HK
-![image](night-shift-hk_thumbnail.png)
+![image](night-shift-hk_thumbnail_ori.png)
 Night Shift HK is a single-player taxi game for the browser. It uses a locally
 packaged map of Kowloon, including Mong Kok, Yau Ma Tei and more of the expanded
 district. The player drives manually, accepts dispatch orders or street hails,
@@ -12,6 +12,8 @@ stand behavior are not a substitute for surveyed local conditions.
 Game Demo(Only MongKok and less features): https://night-shift-hk.onrender.com/ 
 
 ## Quick start
+
+One-click run command and full version package available in Release.
 
 Python 3.11 or newer is required.
 
@@ -39,6 +41,10 @@ Map assets, JavaScript libraries and visual assets are packaged locally. Playing
 does not require map keys or live map services. The 3D view requires WebGL 2;
 if WebGL 2 is unavailable, use the 2D view or allow 3D to fall back in a
 supported browser.
+
+Application scripts revalidate on page loads to avoid mixing cached modules
+from different releases. After updating Python server code, restart the server
+and reload the page.
 
 ## Controls
 
@@ -85,10 +91,6 @@ and real-world taxi restrictions are not fully modeled.
 The 2D view is a flat road map. The 3D view adds terrain, buildings, transport,
 rain and a chase camera. Both views share the same server-side road graph and
 driving restrictions.
-
-Streamed transport markers reuse their sign textures and materials across
-camera-region changes, avoiding repeated shader compilation. Replaced geometry
-is disposed immediately; shared paint is disposed when the 3D renderer closes.
 
 ### Fuel and upgrades
 
