@@ -1,15 +1,16 @@
-import { stepCar, RoadNetwork } from "./physics.mjs?v=closure-barriers-1";
-import { MapView } from "./map.mjs?v=pedestrian-network-1";
-import { en, zh } from "./i18n.mjs?v=pedestrian-network-1-bgm-1";
+import { stepCar, RoadNetwork } from "./physics.mjs?v=gas-forecourts-1";
+import { MapView } from "./map.mjs?v=gas-forecourts-1";
+import { en, zh } from "./i18n.mjs?v=gas-service-1";
 import { describeTraits, describeCharges } from "./citizens.mjs?v=pedestrian-network-1";
 import { JunctionInput, junctionDirection, junctionShortcuts } from "./junction-input.mjs?v=junction-hud-1";
 import { SETTINGS_CATEGORIES, loadSettings, normalizeSettings, resetSettingsCategory, saveSettings } from "./settings.mjs?v=sound-16";
 import { GameSound, soundEvents } from "./sound.mjs?v=sound-16";
-import { visualStream, VISUAL_STREAM_RADIUS } from "./map-stream.mjs?v=facilities-1";
+import { visualStream, VISUAL_STREAM_RADIUS } from "./map-stream.mjs?v=camera-chunks-1";
 import { interpolateCar } from "./visual-motion.mjs";
-import { routeDistance } from "./route-distance.mjs";
+import { routeDistance } from "./route-distance.mjs?v=segment-closures-6";
 import { upcomingRoute } from "./route-guide.mjs";
-import { surfacePose, slopeSpeedLimit } from "./elevation.mjs?v=tunnel-clearance-1";
+import { surfacePose, slopeSpeedLimit } from "./elevation.mjs?v=gas-forecourts-1";
+import { closureToken } from "./road-markings.mjs?v=segment-closures-6";
 
 const $ = id => document.getElementById(id);
 const loadedPreferences = loadSettings();
@@ -29,6 +30,8 @@ let previewExit = null;
 let movementRecoveryUntil = 0;
 let phoneTab = "available";
 let orderNotice = null;
+let gasStationLatched = false, gasPassengerLatched = false, gasPassengerWarningUntil = 0;
+let automaticGarage = false;
 let cachedPreviewKey = null;
 let cachedPreview = null;
 const dialogOrigins = new Map();
@@ -94,6 +97,10 @@ function applyState(next, resetPosition = false, action = null) {
   for (const event of soundEvents(state, next, action)) sound.play(event);
   const exhausted = state && state.fuel > 0 && next.fuel <= 0;
   state = next;
+  if (!next.gas_station_area) {
+    gasStationLatched = false;
+    gasPassengerLatched = false;
+  }
   if (roads) roads.queueTaxis = next.taxi_queue_taxis ?? [];
   if (resetPosition) {
     map3d?.clearSkids();
@@ -218,6 +225,13 @@ async function pauseTo(id) {
   await perform(async () => {
     paused = true;
     await flush();
+    if (id === "garage-dialog" && automaticGarage
+        && (!state.gas_station_ready || ["boarding", "onboard"].includes(state.phase) || state.boarding)) {
+      paused = false;
+      automaticGarage = false;
+      gasStationLatched = false;
+      return;
+    }
     const preserveSpeed = id === "pause-dialog";
     if (!preserveSpeed && state.fuel > 0) car.speed = 0;
     await send("pause", { paused: true, preserve_speed: preserveSpeed });
@@ -496,7 +510,7 @@ function commitPreferences(next, message = null) {
       toggleView();
     } else if (preferences.defaultView === "2d") {
       if (changingView) preferredViewRequest = "2d";
-      else if (view === map3d) activateView(map2d);
+      else if (map3d && view === map3d) activateView(map2d);
     }
   }
 }
@@ -702,7 +716,10 @@ function updateUI() {
   $("fuel-bar").style.width = `${state.fuel}%`;
   $("fuel-bar").style.background = state.fuel < 20 ? "#f07869" : "#92d7b6";
   $("clock").textContent = `${String(Math.floor(state.elapsed / 60)).padStart(2, "0")}:${String(Math.floor(state.elapsed % 60)).padStart(2, "0")}`;
-  $("refuel").disabled = busy || !state.depot_ready || state.fuel >= 100 || state.money < Math.ceil((100 - state.fuel) * 0.5);
+  const garageReady = state.garage_ready ?? state.depot_ready;
+  $("recover").hidden = automaticGarage;
+  $("recovery-help").hidden = automaticGarage;
+  $("refuel").disabled = busy || !garageReady || state.fuel >= 100 || state.money < Math.ceil((100 - state.fuel) * 0.5);
   for (const id of ["recover", "recover-pause"]) {
     $(id).disabled = busy || Boolean(state.boarding) || (state.fuel <= 0 && Math.abs(state.speed) > 0.01);
   }
@@ -710,13 +727,14 @@ function updateUI() {
     const level = upgradeLevel(kind);
     const maxed = level >= costs.length;
     const button = $(kind);
-    button.disabled = busy || !state.depot_ready || maxed || state.money < costs[level];
+    button.disabled = busy || !garageReady || maxed || state.money < costs[level];
     $(`${kind}-status`).textContent = maxed
       ? `${t("upgradeTier")} 3/3 · ${t("upgradeMaxed")}`
       : `${t("upgradeTier")} ${level}/3 · ${t("nextTier")} ${level + 1} · $${costs[level]}`;
     button.setAttribute("aria-label", `${t(`upgrade${kind[0].toUpperCase()}${kind.slice(1)}`)} · ${$(`${kind}-status`).textContent}`);
   }
   let notice = performance.now() < movementRecoveryUntil ? "movementRecovered"
+    : performance.now() < gasPassengerWarningUntil ? "gasPassenger"
     : boundary ? "boundary" : closureWarning ? "closed" : state.fuel <= 0 ? "empty"
     : orderNotice === "stopFirst" ? "stopFirst" : state.warning || (state.no_route ? "noRoute" : "");
   $("notice").hidden = !notice && !queueMessage;
@@ -793,8 +811,22 @@ async function toggleView() {
   await new Promise(resolve => requestAnimationFrame(resolve));
   try {
     if (!map3d) {
-      const { Map3DView } = await import("./map3d.mjs?v=advert-face-wear-1");
-      map3d = new Map3DView($("map-3d"), mapData, stops);
+      const { Map3DView } = await import("./map3d.mjs?v=gas-forecourts-1");
+      let roadCache = null;
+      if (mapData.visualChunks && mapData.elevation) {
+        const response = await fetch("/api/road-geometry");
+        if (!response.ok) throw new Error(`Offline road geometry: HTTP ${response.status}`);
+        const manifest = await response.json();
+        if (manifest.available === false) {
+          console.warn("Offline road geometry is unavailable; building roads in the browser.");
+        } else {
+          roadCache = manifest;
+          if (!/^[a-f0-9]{64}$/.test(roadCache.fingerprint)
+              || !Number.isSafeInteger(roadCache.batches) || roadCache.batches <= 0)
+            throw new Error("Invalid offline road geometry manifest");
+        }
+      }
+      map3d = new Map3DView($("map-3d"), mapData, stops, roadCache);
       $("road-notices").prepend(map3d.roadLabel);
       map3d.applyPreferences(preferences);
       updateHudLayout();
@@ -863,6 +895,22 @@ function frame(timestamp) {
       // Boundary rejections recover in send(); other movement failures require attention.
       flush().catch(error => { if (!$("error-dialog").open) showError(error, false); });
     }
+    if (state.gas_station_ready && !state.depot_ready && Math.abs(car.speed) <= 0.6
+        && Math.hypot(car.x - state.x, car.y - state.y) < 2
+        && !moving && !busy && !pending && !dialogs.some(id => $(id).open)) {
+      if (["boarding", "onboard"].includes(state.phase) || state.boarding) {
+        if (!gasPassengerLatched) {
+          gasPassengerLatched = true;
+          gasPassengerWarningUntil = performance.now() + 5000;
+          updateUI();
+          setTimeout(updateUI, 5000);
+        }
+      } else if (!gasStationLatched) {
+        gasStationLatched = true;
+        automaticGarage = true;
+        pauseTo("garage-dialog");
+      }
+    }
     if (!busy && nearJunction()) promptJunction();
     if (junctionLatch) {
       const node = mapData.nodes[junctionLatch];
@@ -878,7 +926,7 @@ function frame(timestamp) {
   }
   if (view && state) {
     if (paused) previousCar = null;
-    if (mapStream) {
+    if (mapStream && view !== map3d) {
       const ahead = Math.min(160, Math.abs(car.speed) * 3);
       const direction = car.speed < 0 ? -1 : 1;
       const x = car.x + Math.cos(car.heading) * ahead * direction;
@@ -916,7 +964,8 @@ function frame(timestamp) {
   }
   const currentEdge = roads?.edges.get(car.edge);
   const trafficFactor = currentEdge && state?.traffic[currentEdge.way];
-  const congested = trafficFactor > 0 && trafficFactor < 1 && !state.closed.includes(currentEdge.way);
+  const congested = trafficFactor > 0 && trafficFactor < 1
+    && closureToken(currentEdge, closed) === null;
   if ($("congestion-notice").hidden === congested) $("congestion-notice").hidden = !congested;
   const restricted = Boolean(currentEdge?.restricted);
   if ($("access-notice").hidden === restricted) $("access-notice").hidden = !restricted;
@@ -1065,7 +1114,10 @@ $("settings-dialog").addEventListener("cancel", event => {
   event.preventDefault();
   closeSettings();
 });
-$("garage").addEventListener("click", () => pauseTo("garage-dialog"));
+$("garage").addEventListener("click", () => {
+  automaticGarage = false;
+  pauseTo("garage-dialog");
+});
 $("zoom-in").addEventListener("click", () => {
   if (!$("map-popup").hidden) zoomPopup(1.25);
   else if (view) view.zoom = Math.min(3.5, view.zoom * 1.25);
@@ -1097,6 +1149,7 @@ $("cancel-job").addEventListener("click", () => perform(async () => {
   const wasPaused = paused; paused = true; await flush(); await send("next"); paused = wasPaused;
 }));
 for (const id of ["recover", "recover-pause"]) $(id).addEventListener("click", () => perform(async () => {
+  automaticGarage = false;
   await send("recover"); applyState(state, true); junctionLatch = null; openDialog("garage-dialog");
 }));
 $("refuel").addEventListener("click", () => perform(() => send("refuel")));

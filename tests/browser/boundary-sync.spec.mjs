@@ -1,10 +1,70 @@
 import { test, expect } from "@playwright/test";
 
+test("width-conflict segments are closed with visible barriers", async ({ page }) => {
+  await page.goto("/");
+  const result = await page.evaluate(async () => {
+    const { RoadNetwork } = await import("/physics.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { closureToken, segmentKey } = await import("/road-markings.mjs?v=segment-closures-6");
+    const data = await (await fetch("/api/map")).json();
+    const roads = new RoadNetwork(data);
+    const state = await (await fetch("/api/sessions", { method: "POST" })).json();
+    const closed = new Set(state.closed), seen = new Set();
+    const edges = data.edges.filter(edge => {
+      const key = segmentKey(edge);
+      if (closureToken(edge, closed) === null || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const view = Object.assign(Object.create(Map3DView.prototype),
+      { data, nodes: data.nodes, elevation: data.elevation });
+    const geometry = view.closureGeometry(edges);
+    const vertices = geometry.getAttribute("position").count;
+    geometry.dispose();
+    return {
+      closed: state.closed,
+      vertices,
+      barriers: roads.closureBarriers(closed).map(barrier =>
+        `${barrier.edge.way}:${[barrier.edge.a, barrier.edge.b].sort().join(":")}`),
+    };
+  });
+  expect(result.vertices).toBeGreaterThan(0);
+  for (const way of [111048522, 1018505752]) {
+    const segments = result.closed.filter(token => typeof token === "string" && token.startsWith(`${way}:`));
+    expect(segments.length).toBeGreaterThan(0);
+    expect(segments.some(segment => result.barriers.includes(segment))).toBe(true);
+  }
+});
+
+test("mapped map-edge road ends receive physical 3D gates", async ({ page }) => {
+  await page.goto("/");
+  const result = await page.evaluate(async () => {
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const THREE = await import("/vendor/three/three.module.min.js");
+    const data = await (await fetch("/api/map")).json();
+    const view = Object.assign(Object.create(Map3DView.prototype), {
+      data, nodes: data.nodes, elevation: data.elevation,
+      edges: new Map(data.edges.map(edge => [edge.id, edge])),
+      scene: new THREE.Scene(), overlays: new THREE.Group(),
+    });
+    view.updateOverlays({ closed: [], traffic: {}, route: null, phase: "available" }, null, null);
+    const gate = view.overlayLayers.get("map-boundary");
+    const result = { ends: data.boundary_ends.length, vertices: gate?.mesh.geometry.getAttribute("position").count,
+      physical: gate?.mesh.parent === view.scene && gate.mesh.material.depthTest };
+    gate.mesh.geometry.dispose();
+    gate.mesh.material.dispose();
+    return result;
+  });
+  expect(result.ends).toBeGreaterThan(0);
+  expect(result.vertices).toBeGreaterThan(result.ends * 6);
+  expect(result.physical).toBe(true);
+});
+
 test("handbrake slide trails pass server movement validation", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   const slips = await page.evaluate(async () => {
-    const { RoadNetwork, stepCar } = await import("/physics.mjs?v=closure-barriers-1");
+    const { RoadNetwork, stepCar } = await import("/physics.mjs?v=gas-forecourts-1");
     const roads = new RoadNetwork(await (await fetch("/api/map")).json());
     let state = await (await fetch("/api/sessions", { method: "POST" })).json();
     const send = async command => {

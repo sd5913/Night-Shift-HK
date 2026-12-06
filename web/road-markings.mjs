@@ -1,4 +1,4 @@
-import { isElevatedRoad, isTunnelRoad, roadLayer, surfacePose } from "./elevation.mjs?v=tunnel-clearance-1";
+import { isElevatedRoad, isTunnelRoad, roadLayer, surfacePose } from "./elevation.mjs?v=gas-forecourts-1";
 import { subtractIntervals } from "./intervals.mjs";
 import { roadWidth } from "./road-width.mjs";
 import { SpatialGrid, pointBounds } from "./spatial-grid.mjs";
@@ -20,7 +20,7 @@ function clipSide(points, bound, direction) {
   return result;
 }
 
-export function roadMarkingRanges(data, edge) {
+export function roadMarkingRanges(data, edge, ignoredSegments = null) {
   let cache = caches.get(data);
   if (!cache) {
     const unique = new Map(), nodes = new Map();
@@ -38,7 +38,7 @@ export function roadMarkingRanges(data, edge) {
     cache = { nodes, index, ranges: new WeakMap() };
     caches.set(data, cache);
   }
-  if (cache.ranges.has(edge)) return cache.ranges.get(edge);
+  if (!ignoredSegments && cache.ranges.has(edge)) return cache.ranges.get(edge);
   const a = data.nodes[edge.a], b = data.nodes[edge.b];
   const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
   if (!length) return [];
@@ -47,6 +47,7 @@ export function roadMarkingRanges(data, edge) {
     -(point[0] - a[0]) * uy + (point[1] - a[1]) * ux];
   let ranges = [[0, 1]];
   for (const other of cache.index.query(pointBounds([a, b], half))) {
+    if (ignoredSegments?.has(segmentKey(other))) continue;
     if (other.way === edge.way && [other.a, other.b].includes(edge.a)
         && [other.a, other.b].includes(edge.b)) continue;
     const shared = [edge.a, edge.b].find(node => node === other.a || node === other.b);
@@ -81,13 +82,24 @@ export function roadMarkingRanges(data, edge) {
     ranges = subtractIntervals(ranges, [[low, high]]);
     if (!ranges.length) break;
   }
-  cache.ranges.set(edge, ranges);
+  if (!ignoredSegments) cache.ranges.set(edge, ranges);
   return ranges;
+}
+
+export function segmentKey(edge) {
+  return `${edge.way}:${[edge.a, edge.b].sort().join(":")}`;
+}
+
+export function closureToken(edge, closed) {
+  if (closed?.has(edge.way)) return edge.way;
+  const key = segmentKey(edge);
+  return closed?.has(key) ? key : null;
 }
 
 export function closureBarriers(data, edges) {
   const connections = new Map();
-  const ranges = new Map(edges.map(edge => [edge, roadMarkingRanges(data, edge)]));
+  const closedSegments = new Set(edges.map(segmentKey));
+  const ranges = new Map(edges.map(edge => [edge, roadMarkingRanges(data, edge, closedSegments)]));
   for (const edge of edges) for (const node of [edge.a, edge.b]) {
     const key = `${edge.way}:${node}`;
     if (!connections.has(key)) connections.set(key, []);

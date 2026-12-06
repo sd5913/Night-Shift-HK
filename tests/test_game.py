@@ -10,8 +10,12 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app import app, game as api_game
-from game import Game, RuleError
-from roads import DRIVING, RoadMap
+from building_models import apply_building_models
+from facilities import apply_facilities
+from game import FLYOVER_CLEARANCE, Game, MAPPED_STOP_CLEARANCE, RuleError, STOP_ENDPOINT_CLEARANCE
+from roads import DRIVING, RoadMap, project, segment_key
+from spatial import spatial_keys
+from tunnel_clearance import resolve_tunnel_clearance
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -37,6 +41,47 @@ class RoadTests(unittest.TestCase):
         self.assertIsNone(r.route(r.edges["ab"], r.edges["bf"], (1,), set(), {}))
         self.assertEqual(r.route(r.edges["ab"], r.edges["cd"], (1,), set(), {}), ["ab", "bc", "cd"])
         self.assertIsNone(r.route(r.edges["ab"], r.edges["cd"], (1,), {2}, {}))
+
+    def test_inferred_turn_distinguishes_directions_on_same_way(self):
+        self.data["edges"][2]["way"] = self.data["edges"][3]["way"] = 3
+        self.data["nodes"]["g"] = [70, -40]
+        self.data["edges"].append(dict(self.data["edges"][1], id="gc", a="g", b="c"))
+        self.data["restrictions"] = [{"from": 2, "to": 3, "via": "c", "via_ways": [],
+                                      "rule": "only_left_turn", "from_edge": "bc", "to_edge": "cd"}]
+        roads = self.road_map()
+        self.assertTrue(roads.legal(roads.edges["bc"], roads.edges["cd"], (2,)))
+        self.assertFalse(roads.legal(roads.edges["bc"], roads.edges["ce"], (2,)))
+        self.assertTrue(roads.legal(roads.edges["gc"], roads.edges["ce"], (2,)))
+
+    def test_closed_segment_blocks_both_directions_without_closing_its_way(self):
+        self.data["edges"][1]["way"] = 1
+        roads = self.road_map()
+        closed = {"1:b:c"}
+        self.assertIsNone(roads.route(roads.edges["ab"], roads.edges["bc"], (1,), closed, {}))
+        self.assertEqual(roads.route(roads.edges["ab"], roads.edges["ab"], (1,), closed, {}), ["ab"])
+        self.assertNotIn("bc", [edge.id for edge in roads.branches(roads.edges["ab"], closed)])
+        self.assertIsNone(roads.corridor_match((60, 0), 0, roads.edges["bc"], closed=closed))
+        self.assertIsNone(roads.corridor_match((60, 0), math.pi, roads.edges["~bc"], closed=closed))
+
+    def test_explicit_safety_closure_is_versioned_and_blocks_both_directions(self):
+        safety_path = Path(self.directory.name) / "safety-closures.json"
+        package = {"map_version": "test", "segments": [{"edge": "bc", "reason": "gate clearance"}]}
+        safety_path.write_text(json.dumps(package), encoding="utf-8")
+        roads = self.road_map()
+        self.assertIn("2:b:c", roads.permanent_closures)
+        self.assertIn("gate clearance", roads.document["safety_closures"]["2:b:c"])
+        self.assertIsNone(roads.route(roads.edges["ab"], roads.edges["bc"], (1,), roads.permanent_closures, {}))
+        self.assertIsNone(roads.corridor_match((60, 0), math.pi, roads.edges["~bc"],
+                                              closed=roads.permanent_closures))
+        package["map_version"] = "stale"
+        safety_path.write_text(json.dumps(package), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "safety closure.*stale"):
+            self.road_map()
+        package["map_version"] = "test"
+        package["segments"][0]["edge"] = "missing"
+        safety_path.write_text(json.dumps(package), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "safety closure"):
+            self.road_map()
 
     def test_via_way_no_turn(self):
         self.data["restrictions"] = [{"from": 1, "to": 3, "via": None, "via_ways": [2], "rule": "no_right_turn"}]
@@ -122,6 +167,8 @@ class GameTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.roads = RoadMap(ROOT / "data" / "district.json")
+        apply_building_models(cls.roads.document, ROOT / "data")
+        apply_facilities(cls.roads.document, ROOT / "data")
         cls.game = Game(cls.roads)
         cls.initial = cls.game.create()
 
@@ -134,6 +181,76 @@ class GameTests(unittest.TestCase):
 
     def cmd(self, action, **payload):
         return self.game.command(self.session.id, self.session.seq + 1, action, payload)
+
+    def test_width_conflict_roads_remain_closed_after_an_incident(self):
+        conflict_ways = {111048522, 1018505752}
+        segments = self.roads.width_conflict_segments
+        self.assertTrue(conflict_ways <= self.roads.width_conflict_ways)
+        self.assertTrue(segments <= self.session.closed)
+        self.assertFalse(any(segment_key(edge) in segments for edge in self.game.street_edges))
+        target = next(edge for edge in self.roads.edges.values() if segment_key(edge) in segments)
+        start = self.roads.edges[self.session.edge]
+        self.assertIsNone(self.roads.route(start, target, self.session.history, self.session.closed, {}))
+        self.session.elapsed = 100
+        self.session.paused = False
+        self.cmd("move", x=self.session.point[0], y=self.session.point[1],
+                 heading=self.session.heading, speed=0, dt=0)
+        self.assertTrue(segments <= self.session.closed)
+
+    def test_clearance_closure_is_enforced_by_new_sessions(self):
+        target = next(edge for edge in self.roads.edges.values()
+                      if edge.tunnel == "yes" and segment_key(edge) not in self.roads.permanent_closures)
+
+        def resolver(*args):
+            *result, closed = resolve_tunnel_clearance(*args)
+            return (*result, {**closed, segment_key(target): "test clearance failure"})
+
+        with patch("roads.resolve_tunnel_clearance", side_effect=resolver):
+            with self.assertWarnsRegex(UserWarning, "tunnel segments closed"):
+                roads = RoadMap(ROOT / "data" / "district.json")
+        game = Game(roads)
+        state = game.create()
+        session = game.sessions[state["id"]]
+        self.assertIn(segment_key(target), session.closed)
+        self.assertIn(segment_key(target), roads.document["clearance_closed_segments"])
+        self.assertFalse(any(segment_key(edge) == segment_key(target) for edge in game.street_edges))
+        self.assertFalse(any(segment_key(roads.edges[bay["edge"]]) == segment_key(target) for bay in roads.taxi_bays))
+        self.assertIsNone(roads.route(roads.edges[session.edge], roads.edges[target.id], session.history,
+                                      session.closed, {}))
+        point = tuple((roads.nodes[target.a][i] + roads.nodes[target.b][i]) / 2 for i in range(2))
+        match = roads.corridor_match(point, 0, roads.edges[target.id], closed=session.closed)
+        self.assertTrue(match is None or segment_key(match.edge) != segment_key(target))
+        session.elapsed = 100
+        session.paused = False
+        game.command(session.id, session.seq + 1, "move",
+                     {"x": session.point[0], "y": session.point[1], "heading": session.heading, "speed": 0, "dt": 0})
+        self.assertIn(segment_key(target), session.closed)
+
+    def test_no_stopping_point_index_matches_full_scan(self):
+        restricted = self.roads.no_stopping_points
+        self.assertTrue(restricted)
+        samples = [(x + offset, y) for x, y in restricted[:30]
+                   for offset in (-MAPPED_STOP_CLEARANCE - .01, -MAPPED_STOP_CLEARANCE,
+                                  0, MAPPED_STOP_CLEARANCE, MAPPED_STOP_CLEARANCE + .01)]
+        for point in samples:
+            cell = (math.floor(point[0] / 100), math.floor(point[1] / 100))
+            expected = all(project(point, self.roads.nodes[edge.a], self.roads.nodes[edge.b])[1] >= FLYOVER_CLEARANCE
+                           for edge in self.game.flyover_grid.get(cell, [])) and all(
+                math.dist(point, other) >= MAPPED_STOP_CLEARANCE for other in restricted)
+            self.assertEqual(self.game.flyover_clear(point), expected, point)
+        far = (self.roads.bounds[0] - 1000, self.roads.bounds[1] - 1000)
+        with patch("game.math.dist", wraps=math.dist) as distance:
+            self.assertTrue(self.game.flyover_clear(far))
+            self.assertLess(distance.call_count, len(restricted) // 10)
+
+    def test_no_stopping_clearance_on_negative_cell_boundary(self):
+        point = (-40.0, -40.0)
+        cells = {cell: [point] for cell in spatial_keys((point,), MAPPED_STOP_CLEARANCE)}
+        with patch.object(self.game, "no_stopping_cells", cells), \
+             patch.object(self.game, "flyover_grid", {}):
+            for dx, expected in ((-10.01, True), (-10, True), (-9.99, False),
+                                 (0, False), (9.99, False), (10, True), (10.01, True)):
+                self.assertEqual(self.game.flyover_clear((point[0] + dx, point[1])), expected)
 
     def at_stop(self, key):
         stop = self.game.stops[key]
@@ -149,14 +266,45 @@ class GameTests(unittest.TestCase):
         self.session.speed = 0
 
     def test_map_audit(self):
-        self.assertEqual(self.roads.document["unsupported_restrictions"], [])
+        self.assertEqual({item["id"] for item in self.roads.document["unsupported_restrictions"]},
+                         {2100439, 2257810, 17074130})
+        self.assertEqual({item["id"] for item in self.roads.document["inferred_restrictions"]},
+                         {3957800, 8414228})
         self.assertGreater(len(self.roads.restrictions), 250)
-        self.assertEqual(len(self.roads.document["conditional_notes"]), 2)
+        self.assertEqual(len(self.roads.document["conditional_notes"]), 7)
         self.assertTrue(all(e.a in self.roads.nodes and e.b in self.roads.nodes for e in self.roads.edges.values()))
         for stop in self.game.stops.values():
             edge = self.roads.edges[stop.edge]
             self.assertEqual(edge.layer, "0")
-            self.assertGreaterEqual(edge.length, 30)
+            if stop.id in self.game.taxi_bays:
+                self.assertEqual(self.game.taxi_bays[stop.id]["edge"], edge.id)
+            else:
+                self.assertGreaterEqual(edge.length, 30)
+
+    def test_nearest_road_stop_spatial_index_matches_full_scan(self):
+        points = [tuple(place["point"]) for place in self.roads.places[:30]]
+        points.extend([(-40, -40), (0, 0), (40, 40), (-10000, 10000)])
+        for location in points:
+            for radius in (0, 25, 100):
+                expected = None
+                for edge in self.game.street_edges:
+                    a, b = self.roads.nodes[edge.a], self.roads.nodes[edge.b]
+                    _, _, fraction = project(location, a, b)
+                    margin = STOP_ENDPOINT_CLEARANCE / math.dist(a, b)
+                    fraction = max(margin, min(1 - margin, fraction))
+                    point = (a[0] + (b[0] - a[0]) * fraction,
+                             a[1] + (b[1] - a[1]) * fraction)
+                    distance = math.dist(location, point)
+                    if distance > radius or (expected is not None and distance >= expected[2]):
+                        continue
+                    if self.game.flyover_clear(point):
+                        expected = edge, point, distance
+                self.assertEqual(self.game.nearest_road_stop(location, radius), expected)
+
+        with patch("game.project", wraps=project) as projected:
+            for location in points:
+                self.game.nearest_road_stop(location, 100)
+        self.assertLess(projected.call_count, len(points) * len(self.game.street_edges) // 4)
 
     def test_district_route_avoids_irrelevant_history_explosion(self):
         start = self.roads.edges[self.game.depot.edge]
@@ -355,6 +503,81 @@ class GameTests(unittest.TestCase):
         self.cmd("refuel")
         self.assertEqual(self.session.fuel, 100)
         self.assertEqual(self.session.money, 50)
+
+    def test_gas_stations_allow_refueling_and_upgrades(self):
+        station = self.game.gas_stations[0]
+        self.assertNotIn(station, self.game.pickup_stops)
+        self.session.point = station.point
+        self.session.edge = station.edge
+        self.session.heading = self.roads.angle(self.roads.edges[station.edge])
+        self.session.fuel = 60
+        self.session.money = 1000
+
+        state = self.cmd("refuel")
+        self.assertEqual(state["fuel"], 100)
+        self.assertTrue(state["garage_ready"])
+        self.cmd("upgrade", kind="engine")
+        self.assertIn("engine-1", self.session.upgrades)
+
+    def test_station_access_reaches_original_marker_and_services_only_forecourt(self):
+        bays = {bay["id"]: bay for bay in self.roads.document["gas_bays"]}
+        self.assertEqual(len(bays), len(self.game.gas_stations))
+        for station in self.game.gas_stations:
+            with self.subTest(station=station.id):
+                bay = bays[station.id]
+                edge = self.roads.edges[station.edge]
+                self.assertEqual(station.point, station.anchor)
+                for i in range(21):
+                    t = i / 20
+                    point = tuple((1 - t) * bay["start"][j]
+                                  + t * station.point[j] for j in (0, 1))
+                    self.assertTrue(self.roads.body_fits(point, bay["heading"], edge), (i, point))
+                    match = self.roads.corridor_match(point, bay["heading"], edge)
+                    self.assertIsNotNone(match, (i, point))
+                    edge = match.edge
+                self.session.edge, self.session.point = edge.id, station.point
+                self.assertTrue(self.game.garage_valid(self.session))
+                if math.dist(bay["start"], station.point) > 4:
+                    self.session.edge, self.session.point = station.edge, bay["start"]
+                    self.assertFalse(self.game.stop_valid(self.session, station))
+
+    def test_station_service_rejects_passengers_but_allows_pending_pickup(self):
+        station = next(stop for stop in self.game.gas_stations
+                       if math.dist(stop.point, self.game.depot.point) > 30)
+        self.session.point, self.session.edge = station.point, station.edge
+        self.session.heading = self.roads.angle(self.roads.edges[station.edge])
+        self.session.fuel, self.session.money = 60, 1000
+
+        for phase in ("boarding", "onboard"):
+            self.session.phase = phase
+            for action, payload in (("refuel", {}), ("upgrade", {"kind": "engine"})):
+                with self.subTest(phase=phase, action=action):
+                    with self.assertRaisesRegex(RuleError, "passenger"):
+                        self.cmd(action, **payload)
+        self.session.phase = "pickup"
+        self.session.order = None
+        self.assertTrue(self.game.garage_valid(self.session))
+        self.cmd("refuel")
+        self.cmd("upgrade", kind="engine")
+
+    def test_station_area_is_detected_before_stopping(self):
+        station = self.game.gas_stations[0]
+        self.session.point, self.session.edge = station.point, station.edge
+        self.session.speed = 2
+        state = self.game.snapshot(self.session)
+        self.assertTrue(state["gas_station_area"])
+        self.assertFalse(state["gas_station_ready"])
+        self.session.speed = 0
+        self.assertTrue(self.game.snapshot(self.session)["gas_station_ready"])
+
+    def test_recovery_goes_to_the_nearest_gas_station(self):
+        station = self.game.nearest_gas_station(self.session.point)
+        self.assertIsNotNone(station)
+
+        self.cmd("recover")
+
+        self.assertEqual(self.session.point, station.point)
+        self.assertEqual(self.session.edge, station.edge)
 
     def test_upgrade_tiers_cost_more_and_stop_at_three(self):
         self.session.money = 1000

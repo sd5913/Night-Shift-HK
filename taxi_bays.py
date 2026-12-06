@@ -5,6 +5,8 @@ import logging
 import math
 from typing import TYPE_CHECKING
 
+from spatial import spatial_keys
+
 if TYPE_CHECKING:
     from roads import RoadMap
 
@@ -25,14 +27,34 @@ def point_in_bay(point: tuple[float, float], bay: dict) -> bool:
 
 
 def build_taxi_bays(roads: "RoadMap", features: list[dict]) -> list[dict]:
-    from roads import project
+    from roads import closure_token, project
     from pedestrians import inside, intersects, segment_distance
 
     surface = [edge for edge in roads.edges.values() if not edge.wrongway
                and (edge.layer, edge.bridge, edge.tunnel) == ("0", "no", "no")
                and edge.kind not in {"motorway", "trunk", "motorway_link", "trunk_link"}]
+    road_cells, way_nodes = {}, {}
+    for index, edge in enumerate(surface):
+        for cell in spatial_keys((roads.nodes[edge.a], roads.nodes[edge.b]), roads.radius(edge) + .35):
+            road_cells.setdefault(cell, []).append(index)
+        if closure_token(edge, roads.permanent_closures) is None:
+            for node in (edge.a, edge.b):
+                way_nodes.setdefault((edge.way, node), []).append(edge)
+
+    def nearby_roads(point, margin=0):
+        indexes = {index for cell in spatial_keys([point], margin) for index in road_cells.get(cell, ())}
+        return (surface[index] for index in sorted(indexes))
+
     bays = []
     buildings = [shape["points"] for shape in roads.document.get("backdrop", []) if shape["kind"] == "building"]
+    building_cells = {}
+    for index, building in enumerate(buildings):
+        for cell in spatial_keys(building, .4):
+            building_cells.setdefault(cell, []).append(index)
+
+    def nearby_buildings(points):
+        indexes = {index for cell in spatial_keys(points) for index in building_cells.get(cell, ())}
+        return (buildings[index] for index in sorted(indexes))
 
     def overlaps(first: list, second: list) -> bool:
         return (any(inside(point, second) for point in first)
@@ -44,8 +66,15 @@ def build_taxi_bays(roads: "RoadMap", features: list[dict]) -> list[dict]:
         if feature.get("kind") != "taxi":
             continue
         point = tuple(feature["point"])
-        candidates = [(project(point, roads.nodes[e.a], roads.nodes[e.b])[1], e.id, e) for e in surface]
+        candidates = [(project(point, roads.nodes[e.a], roads.nodes[e.b])[1], e.id, e)
+                      for e in nearby_roads(point, 30) if closure_token(e, roads.permanent_closures) is None]
+        if not candidates or min(candidates)[0] > 30:
+            candidates = [(project(point, roads.nodes[e.a], roads.nodes[e.b])[1], e.id, e)
+                          for e in surface if closure_token(e, roads.permanent_closures) is None]
         if not candidates:
+            if surface:
+                logger.warning("Taxi stand %s remains a marker: no available surface road", feature["id"])
+                continue
             raise ValueError(f"No surface road for taxi stand {feature['id']}")
         distance, _, edge = min(candidates)
         if distance > 30:
@@ -56,10 +85,11 @@ def build_taxi_bays(roads: "RoadMap", features: list[dict]) -> list[dict]:
             connected, pending = {edge.id}, [edge]
             while pending:
                 current = pending.pop()
-                for other in surface:
-                    if other.id not in connected and other.way == edge.way and {other.a, other.b} & {current.a, current.b}:
-                        connected.add(other.id)
-                        pending.append(other)
+                for node in (current.a, current.b):
+                    for other in way_nodes[(current.way, node)]:
+                        if other.id not in connected:
+                            connected.add(other.id)
+                            pending.append(other)
             usable = [candidate for candidate in candidates
                       if candidate[2].id in connected and candidate[2].length >= 13 and candidate[0] <= 30]
             if not usable:
@@ -104,7 +134,7 @@ def build_taxi_bays(roads: "RoadMap", features: list[dict]) -> list[dict]:
             "exit": at(start + bay_length + 2, max(0, radius - 1)),
         }
         blocked = False
-        for building in buildings:
+        for building in nearby_buildings(polygon):
             if (max(p[0] for p in building) < min(p[0] for p in polygon)
                     or min(p[0] for p in building) > max(p[0] for p in polygon)
                     or max(p[1] for p in building) < min(p[1] for p in polygon)
@@ -118,10 +148,10 @@ def build_taxi_bays(roads: "RoadMap", features: list[dict]) -> list[dict]:
             blocked = any(inside(waiting, building) or any(
                 segment_distance(waiting, waiting, tuple(a), tuple(b)) < .4
                 for a, b in zip(building, building[1:] + building[:1])
-            ) for building in buildings)
+            ) for building in nearby_buildings([waiting]))
         if not blocked:
             blocked = any(project(waiting, roads.nodes[other.a], roads.nodes[other.b])[1]
-                          < roads.radius(other) + .35 for other in surface)
+                          < roads.radius(other) + .35 for other in nearby_roads(waiting))
         if blocked:
             logger.warning("Taxi stand %s remains a marker: no clear space for the bay and pavement waiting point",
                            feature["id"])

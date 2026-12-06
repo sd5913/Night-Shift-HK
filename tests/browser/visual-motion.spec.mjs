@@ -1,12 +1,87 @@
 import { test, expect } from "@playwright/test";
 
+test("terrain strips preserve every mip pixel without synchronous WebGL queries", async ({ page }) => {
+  await page.goto("/data-license.html");
+  const result = await page.evaluate(async () => {
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const THREE = await import("/vendor/three/three.module.min.js");
+    const renderer = new THREE.WebGLRenderer(), gl = renderer.getContext();
+    const levels = [];
+    for (let size = 1024; ; size >>= 1) {
+      const data = new Uint8Array(size * size * 4);
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+        data.set([x % 251, y % 251, (x + y) % 251, 255], (y * size + x) * 4);
+      }
+      levels.push({ width: size, height: size, data });
+      if (size === 1) break;
+    }
+    const makeTexture = () => {
+      const texture = new THREE.DataTexture(new Uint8Array(1024 * 1024 * 4), 1024, 1024);
+      texture.flipY = true; texture.generateMipmaps = true;
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.needsUpdate = true; renderer.initTexture(texture);
+      texture.generateMipmaps = false;
+      return texture;
+    };
+    const control = makeTexture(), destination = makeTexture(), previous = makeTexture();
+    const source = new THREE.DataTexture(), framebuffer = gl.createFramebuffer();
+    const descriptor = Object.getOwnPropertyDescriptor(gl, "getParameter"), getParameter = gl.getParameter;
+    let queries = 0, copies = 0;
+    try {
+      for (const [level, image] of levels.entries()) {
+        const rows = Math.max(1, Math.floor(2 * 1024 * 1024 / (image.width * 4)));
+        for (let row = 0; row < image.height; row += rows) {
+          const height = Math.min(rows, image.height - row);
+          source.image = { width: image.width, height,
+            data: image.data.subarray(row * image.width * 4, (row + height) * image.width * 4) };
+          renderer.copyTextureToTexture(source, control, null,
+            new THREE.Vector2(0, image.height - row - height), 0, level);
+        }
+      }
+      const view = Object.assign(Object.create(Map3DView.prototype), {
+        renderer, detailSpareTexture: destination, detailSize: 256, detailScale: 4,
+        detailUpload: { levels, level: 0, row: 0, x: 0, y: 0, revision: 1, shapes: [] },
+        groundDetail: { material: { map: previous }, position: new THREE.Vector3() },
+        terrainDetailTexture: { value: null }, terrainDetailBounds: new THREE.Vector4(), detailMap: {},
+      });
+      gl.getParameter = function (...args) { queries++; return getParameter.apply(this, args); };
+      while (view.detailUpload) { view.uploadGroundDetail(); copies++; }
+      if (descriptor) Object.defineProperty(gl, "getParameter", descriptor);
+      else delete gl.getParameter;
+      let identical = true, painted = true;
+      const read = (texture, level, size) => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D,
+          renderer.properties.get(texture).__webglTexture, level);
+        const pixels = new Uint8Array(size * size * 4);
+        gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        return pixels;
+      };
+      for (const [level, image] of levels.entries()) {
+        const expected = read(control, level, image.width), actual = read(destination, level, image.width);
+        identical &&= expected.every((value, index) => value === actual[index]);
+        painted &&= actual.some(value => value !== 0);
+      }
+      return { queries, copies, identical, painted, error: gl.getError(),
+        swapped: view.groundDetail.material.map === destination };
+    } finally {
+      if (descriptor) Object.defineProperty(gl, "getParameter", descriptor);
+      else delete gl.getParameter;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(framebuffer);
+      for (const texture of [control, destination, previous, source]) texture.dispose();
+      renderer.dispose(); renderer.forceContextLoss();
+    }
+  });
+  expect(result).toEqual({ queries: 0, copies: 12, identical: true, painted: true, error: 0, swapped: true });
+});
+
 test("advertisement atlas renders chipped signs and shared animation through building fades", async ({ page }) => {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const { advertTexture, appendAdvertSign } = await import("/advertisement-signs.mjs?v=advert-face-wear-1");
     const THREE = await import("/vendor/three/three.module.min.js");
     const renderer = new THREE.WebGLRenderer();
@@ -140,7 +215,7 @@ test("3D chase camera follows the taxi evenly when render start time jitters", a
   await page.locator("#start").click();
   await expect(page.locator("#map-3d")).toBeVisible({ timeout: 30000 });
   await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const render = Map3DView.prototype.render;
     let frame = 0;
     window.cameraSamples = [];

@@ -513,7 +513,7 @@ test("engine holds its reached pitch at effective top speed and resumes below it
   await page.goto("/sound-tuning.html");
   const results = await page.evaluate(async () => {
     const { GameSound } = await import("/sound.mjs?v=sound-16");
-    const { slopeSpeedLimit } = await import("/elevation.mjs?v=tunnel-clearance-1");
+    const { slopeSpeedLimit } = await import("/elevation.mjs?v=gas-forecourts-1");
     const results = [];
     for (const [traffic, grade] of [[1, 0], [.5, 0], [.5, .1]]) {
       const maxSpeed = slopeSpeedLimit(40, grade) * traffic;

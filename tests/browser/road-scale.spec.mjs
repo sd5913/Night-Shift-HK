@@ -711,7 +711,7 @@ test("Waterloo and Ferry junction clips internal walls at the reported overlap",
     const data = await (await fetch("/api/map")).json();
     const { Map3DView } = await import("/map3d.mjs?v=rain-ground-1");
     const { project } = await import("/physics.mjs?v=parabolic-steering-1");
-    const { surfacePose, isGroundRoad } = await import("/elevation.mjs?v=tunnel-clearance-1");
+    const { surfacePose, isGroundRoad } = await import("/elevation.mjs?v=gas-forecourts-1");
     const { roadWidth } = await import("/road-width.mjs");
     const { SpatialGrid, pointBounds } = await import("/spatial-grid.mjs");
     const canvas = document.createElement("canvas");

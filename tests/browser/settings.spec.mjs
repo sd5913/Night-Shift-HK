@@ -1,5 +1,25 @@
 import { test, expect } from "@playwright/test";
 
+test("view preference can change before map initialization completes", async ({ page }) => {
+  test.setTimeout(150_000);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/api/map?stream=true", async route => {
+    await pending;
+    await route.continue();
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await page.locator("#welcome-settings").click();
+  await page.locator("#setting-default-view").selectOption("2d");
+  await page.locator("#settings-close").click();
+  expect(errors).toEqual([]);
+  release();
+  await expect(page.locator("#start")).toBeEnabled({ timeout: 120_000 });
+  await expect(page.locator("#map")).toBeVisible();
+});
+
 test("junction selector can be disabled for manual driving and reset in Interface", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto("/");

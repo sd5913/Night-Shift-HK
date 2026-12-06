@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pedestrians import Sidewalks, path_pose
 from roads import DRIVING, project
+from spatial import spatial_keys
 
 
 ROOT = Path(__file__).resolve().parent
@@ -37,6 +38,31 @@ def pedestrian_green(crossing, elapsed, duration=0):
         return True
     phase = (elapsed + crossing["offset"]) % crossing["cycle"]
     return phase + duration + 1 <= crossing["green_seconds"]
+
+
+def _crossing_candidates(roads, edges, records):
+    candidates = defaultdict(list)
+    if not edges:
+        return candidates
+    cells = defaultdict(list)
+    for index, edge in enumerate(edges):
+        for cell in spatial_keys((roads.nodes[edge.a], roads.nodes[edge.b])):
+            cells[cell].append(index)
+    # Any eligible nearest edge must lie within the largest crossing radius.
+    margin = max(roads.radius(edge) + 2 for edge in edges)
+    for record in records:
+        point = record["point"]
+        if not (roads.bounds[0] <= point[0] <= roads.bounds[2]
+                and roads.bounds[1] <= point[1] <= roads.bounds[3]):
+            continue
+        indices = sorted({index for cell in spatial_keys((point,), margin) for index in cells.get(cell, ())})
+        if not indices:
+            continue
+        distance, edge = min(((project(point, roads.nodes[edges[index].a], roads.nodes[edges[index].b])[1],
+                               edges[index]) for index in indices), key=lambda match: match[0])
+        if distance <= roads.radius(edge) + 2:
+            candidates[edge.id].append(record)
+    return candidates
 
 
 class WalkingNetwork:
@@ -70,19 +96,12 @@ class WalkingNetwork:
     def build(cls, roads, sidewalks, crossing_records):
         nodes, links, crossings = [], [], []
         node_ids, junctions = {}, defaultdict(list)
-        crossing_candidates = defaultdict(list)
         edges = sidewalks.walking_edges
-        for record in crossing_records:
-            if not (roads.bounds[0] <= record["point"][0] <= roads.bounds[2]
-                    and roads.bounds[1] <= record["point"][1] <= roads.bounds[3]):
-                continue
-            matches = [(project(record["point"], roads.nodes[e.a], roads.nodes[e.b])[1], e)
-                       for e in edges]
-            if not matches:
-                continue
-            distance, edge = min(matches, key=lambda match: match[0])
-            if distance <= roads.radius(edge) + 2:
-                crossing_candidates[edge.id].append(record)
+        crossing_candidates = _crossing_candidates(roads, edges, crossing_records)
+        incident_edges = defaultdict(list)
+        for index, edge in enumerate(edges):
+            incident_edges[edge.a].append(index)
+            incident_edges[edge.b].append(index)
 
         def node(point):
             key = tuple(round(v, 4) for v in point)
@@ -169,9 +188,8 @@ class WalkingNetwork:
             road = (roads.nodes[edge.a], roads.nodes[edge.b])
             ux, uy = road[1][0] - road[0][0], road[1][1] - road[0][1]
             allowed = []
-            for other in edges:
-                if not {edge.a, edge.b}.intersection((other.a, other.b)):
-                    continue
+            for index in sorted(set(incident_edges[edge.a] + incident_edges[edge.b])):
+                other = edges[index]
                 a, b = roads.nodes[other.a], roads.nodes[other.b]
                 vx, vy = b[0] - a[0], b[1] - a[1]
                 if abs(ux * vx + uy * vy) >= .95 * math.hypot(ux, uy) * math.hypot(vx, vy):

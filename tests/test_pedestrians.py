@@ -12,12 +12,36 @@ from facilities import apply_facilities
 from game import Citizen, Game
 from passenger_profiles import generate_passenger
 from pedestrians import CITIZEN_CELL_SIZE, Sidewalks, advance_walk, path_pose, segment_distance
-from roads import Edge, RoadMap
-from walking_network import WalkingNetwork, pedestrian_green
+from roads import Edge, RoadMap, project
+from walking_network import WalkingNetwork, _crossing_candidates, pedestrian_green
 from tools.prepare_pedestrians import crossings_from_xml
 
 
 class SidewalkTests(unittest.TestCase):
+    def test_indexed_crossing_candidates_match_full_nearest_edge_scan(self):
+        roads = self.roads()
+        roads.bounds = [-100, -100, 300, 300]
+        roads.nodes.update({"c": (-50, 8), "d": (180, 8), "e": (0, 100), "f": (100, 100)})
+        first = roads.edges["ab"]
+        second = replace(first, id="cd", a="c", b="d", way=2, width=30)
+        third = replace(first, id="ef", a="e", b="f", way=3)
+        edges = [first, second, third]
+        records = [{"id": str(i), "point": point, "signalized": False}
+                   for i, point in enumerate(((50, 0), (50, 4), (50, 5), (50, 80),
+                                               (-45, 8), (250, 250), (400, 0)))]
+        expected = {}
+        for record in records:
+            point = record["point"]
+            if not (roads.bounds[0] <= point[0] <= roads.bounds[2]
+                    and roads.bounds[1] <= point[1] <= roads.bounds[3]):
+                continue
+            distance, edge = min(((project(point, roads.nodes[e.a], roads.nodes[e.b])[1], e)
+                                  for e in edges), key=lambda match: match[0])
+            if distance <= roads.radius(edge) + 2:
+                expected.setdefault(edge.id, []).append(record)
+        self.assertEqual(_crossing_candidates(roads, edges, records), expected)
+        self.assertEqual(_crossing_candidates(roads, [], records), {})
+
     def test_crossing_import_rejects_unmarked_and_forbidden_walking(self):
         tags = [
             '<tag k="crossing" v="uncontrolled"/><tag k="crossing:markings" v="no"/>',

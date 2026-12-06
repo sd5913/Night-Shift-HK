@@ -1,12 +1,12 @@
 import { doorSide, peopleOnMap, drawHailBubble, drawCitizen, HAIL_BUBBLE, pedestrianSignal } from "./citizens.mjs?v=pedestrian-network-1";
-import { en, zh } from "./i18n.mjs?v=pedestrian-network-1";
-import { staticCollisionLines, COLLISION_LINE_WIDTH } from "./collision-lines.mjs?v=closure-barriers-1";
+import { en, zh } from "./i18n.mjs?v=gas-service-1";
+import { staticCollisionLines, COLLISION_LINE_WIDTH } from "./collision-lines.mjs?v=gas-forecourts-1";
 import { roadWidth } from "./road-width.mjs";
-import { roadMarkingRanges } from "./road-markings.mjs?v=closure-barriers-1";
+import { closureToken, roadMarkingRanges } from "./road-markings.mjs?v=segment-closures-6";
 import { WORLD_SCALE } from "./world-scale.mjs";
-import { visualStream } from "./map-stream.mjs?v=facilities-1";
+import { visualStream } from "./map-stream.mjs?v=camera-chunks-1";
 import { SpatialGrid, pointBounds } from "./spatial-grid.mjs";
-import { roadLayer, isElevatedRoad, isTunnelRoad } from "./elevation.mjs?v=tunnel-clearance-1";
+import { roadLayer, isElevatedRoad, isTunnelRoad } from "./elevation.mjs?v=gas-forecourts-1";
 
 export const TAXI_ICON_MIN_LENGTH = { map: 20, minimap: 20 };
 export const MAP_TILE_PIXELS = 256;
@@ -94,6 +94,30 @@ function buildingColor(shape) {
   return BUILDING_COLORS[type] ?? BUILDING_COLORS[use] ?? "#354649";
 }
 
+function drawBusIcon(c, x, y, unit) {
+  c.fillStyle = "#ffffff";
+  c.beginPath(); c.roundRect(x - 4 * unit, y - 5 * unit, 8 * unit, 10 * unit, 2 * unit); c.fill();
+  c.fillStyle = "#3988c2"; c.fillRect(x - 2.8 * unit, y - 3.4 * unit, 5.6 * unit, 3.2 * unit);
+  c.fillStyle = "#ffffff"; c.fillRect(x - 2.8 * unit, y + 1.1 * unit, 5.6 * unit, 1.4 * unit);
+  c.fillStyle = "#13252b";
+  for (const wheel of [-2.4, 2.4]) {
+    c.beginPath(); c.arc(x + wheel * unit, y + 4.1 * unit, .65 * unit, 0, Math.PI * 2); c.fill();
+  }
+}
+
+function drawFuelIcon(c, x, y, unit) {
+  c.save();
+  c.strokeStyle = "#ffffff"; c.lineWidth = 1.5 * unit; c.lineCap = "round"; c.lineJoin = "round";
+  c.beginPath();
+  c.rect(x - 2.6 * unit, y - 4 * unit, 4.5 * unit, 8 * unit);
+  c.moveTo(x - 1.5 * unit, y - 2.4 * unit); c.lineTo(x + .8 * unit, y - 2.4 * unit);
+  c.moveTo(x + 1.9 * unit, y - 2.5 * unit); c.lineTo(x + 3.1 * unit, y - 1.4 * unit);
+  c.lineTo(x + 3.1 * unit, y + 1.8 * unit); c.lineTo(x + 2.1 * unit, y + 1.8 * unit);
+  c.moveTo(x - 3.2 * unit, y + 4.2 * unit); c.lineTo(x + 2.5 * unit, y + 4.2 * unit);
+  c.stroke();
+  c.restore();
+}
+
 export class MapView {
   constructor(canvas, data, stops, { compact = false, interactive = false } = {}) {
     this.canvas = canvas;
@@ -137,15 +161,15 @@ export class MapView {
       this.mapLabelIndex = this.data.mapLabels?.length
         ? new SpatialGrid(this.data.mapLabels, label => pointBounds([label.point])) : null;
     }
-    if (this.data.transport && !this.transportIndex) {
+    if (this.data.transport && this.indexedTransport !== this.data.transport) {
+      this.indexedTransport = this.data.transport;
       const bays = new Map((this.data.taxi_bays ?? []).map(bay => [bay.id, bay]));
       this.transportIndex = new SpatialGrid(this.data.transport.map(item =>
         item.kind === "taxi" && bays.has(item.id) ? { ...item, point: bays.get(item.id).sign_point } : item),
       item => pointBounds([item.point]));
     }
     this.bayIndex ??= new SpatialGrid(this.data.taxi_bays ?? [], bay => pointBounds(bay.polygon), 64);
-    if (this.collisionLines && !this.collisionIndex)
-      this.collisionIndex = new SpatialGrid(this.collisionLines.all(), line => pointBounds([line.a, line.b], 1));
+    this.gasBayIndex ??= new SpatialGrid(this.data.gas_bays ?? [], bay => pointBounds(bay.polygon), 64);
     this.legalDirections ??= this.data.edges.filter(edge => !edge.wrongway);
     this.directionKeys ??= new Set(this.legalDirections.map(edge => `${edge.way}:${edge.a}:${edge.b}`));
     this.directionIndex ??= new SpatialGrid(this.legalDirections,
@@ -199,6 +223,10 @@ export class MapView {
         c.strokeStyle = border ? "#17292d" : level !== 0 ? "#52605b" : surface;
         c.beginPath(); c.moveTo(...a); c.lineTo(...b); c.stroke();
       }
+    }
+    for (const bay of this.gasBayIndex.query(bounds)) {
+      c.beginPath(); bay.polygon.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+      c.closePath(); c.fillStyle = "#526166"; c.fill();
     }
     for (const bay of this.bayIndex.query(bounds)) {
       const polygon = bay.polygon;
@@ -281,10 +309,13 @@ export class MapView {
       c.strokeStyle = "#13252b";
       c.lineWidth = 2 / zoom;
       c.beginPath(); c.arc(x, y, 7 / zoom, 0, Math.PI * 2); c.fill(); c.stroke();
-      c.fillStyle = "#ffffff";
-      c.font = `bold ${9 / zoom}px system-ui`;
-      c.textAlign = "center"; c.textBaseline = "middle";
-      c.fillText(style.label, x, y);
+      if (feature.kind === "bus") drawBusIcon(c, x, y, 1 / zoom);
+      else {
+        c.fillStyle = "#ffffff";
+        c.font = `bold ${9 / zoom}px system-ui`;
+        c.textAlign = "center"; c.textBaseline = "middle";
+        c.fillText(style.label, x, y);
+      }
     }
     c.restore();
   }
@@ -368,6 +399,16 @@ export class MapView {
     this.backdropBounds = bounds;
     this.backdropScale = zoom * this.ratio;
   }
+  activeRoadOverlays(state) {
+    const key = JSON.stringify([state.closed, state.traffic]);
+    if (this.overlayRoadKey !== key || this.overlayRoadSource !== this.unique) {
+      const closed = new Set(state.closed);
+      this.overlayRoads = this.unique.filter(edge => closureToken(edge, closed) !== null || state.traffic[edge.way]);
+      this.overlayRoadKey = key;
+      this.overlayRoadSource = this.unique;
+    }
+    return this.overlayRoads;
+  }
   render(car, state, lang, approach, previewExit = null) {
     this.lang = lang;
     const ratio = this.compact ? Math.max(2, devicePixelRatio || 1) : devicePixelRatio || 1;
@@ -393,9 +434,8 @@ export class MapView {
     const visibleRight = Math.min(right, this.camera.x + (w - cx) / zoom);
     const visibleBottom = Math.min(bottom, this.camera.y + (h - cy) / zoom);
     if (this.stream && zoom >= .5) {
-      const radius = Math.min(384, Math.max(w, h) / (2 * zoom) + 128);
       this.stream.interest(this.interactive ? "popup" : this.compact ? "minimap" : "map",
-        [this.camera.x - radius, this.camera.y - radius, this.camera.x + radius, this.camera.y + radius]);
+        [visibleLeft - 48, visibleTop - 48, visibleRight + 48, visibleBottom + 48]);
     }
     if (visibleRight > visibleLeft && visibleBottom > visibleTop) {
       this.drawTiles(c, [visibleLeft, visibleTop, visibleRight, visibleBottom], zoom);
@@ -406,9 +446,8 @@ export class MapView {
     if (state) {
       const closed = new Set(state.closed);
       c.lineCap = "round";
-      for (const e of this.unique) {
-        if (!closed.has(e.way) && !state.traffic[e.way]) continue;
-        if (closed.has(e.way)) {
+      for (const e of this.activeRoadOverlays(state)) {
+        if (closureToken(e, closed) !== null) {
           const a = this.data.nodes[e.a], b = this.data.nodes[e.b];
           const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
           if (!length) continue;
@@ -486,7 +525,17 @@ export class MapView {
       if (preview) this.highlightExit(c, preview.edge, "#55e9ff", zoom, preview.path);
       for (const stop of this.stops) {
         const active = state.phase === "pickup" ? stop.id === state.pickup : state.phase === "onboard" ? stop.id === state.destination : false;
-        if (!active && stop.id !== "depot") continue;
+        const fuelStation = stop.kind === "fuel" || stop.id.startsWith("fuel-");
+        if (!active && stop.id !== "depot" && !fuelStation) continue;
+        if (fuelStation) {
+          const [x, y] = stop.point;
+          c.save();
+          c.fillStyle = "#d88735"; c.strokeStyle = "#13252b"; c.lineWidth = 2 / zoom;
+          c.beginPath(); c.arc(x, y, 7 / zoom, 0, Math.PI * 2); c.fill(); c.stroke();
+          drawFuelIcon(c, x, y, 1 / zoom);
+          c.restore();
+          continue;
+        }
         const point = active ? (state.phase === "pickup" ? state.pickup_point : state.destination_point) : null;
         const [x, y] = point || stop.point, color = stop.id === "depot" ? "#85bada" : state.phase === "pickup" ? "#92d7b6" : "#f5c65a";
         c.fillStyle = color + "20"; c.beginPath(); c.arc(x, y, 18 / zoom, 0, Math.PI * 2); c.fill();

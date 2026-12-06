@@ -1,7 +1,7 @@
 // Throwaway prototype: compare three Olympian Park support layouts with ?variant=A, B or C.
 import * as THREE from "./vendor/three/three.module.min.js";
 import polygonClipping from "./vendor/polygon-clipping/polygon-clipping.mjs";
-import { surfacePose, terrainHeight, isElevatedRoad } from "./elevation.mjs?v=tunnel-clearance-1";
+import { surfacePose, terrainHeight, isElevatedRoad } from "./elevation.mjs?v=gas-forecourts-1";
 import { roadWidth } from "./road-width.mjs";
 
 const variants = [

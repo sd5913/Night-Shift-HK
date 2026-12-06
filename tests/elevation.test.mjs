@@ -5,6 +5,20 @@ import { RoadNetwork, stepCar } from "../web/physics.mjs";
 import { surfacePose, surfaceSegments, slopeSpeedLimit, terrainHeight,
   isElevatedRoad, isTunnelRoad, isGroundRoad } from "../web/elevation.mjs";
 
+test("gas driveway joins the road height to the forecourt without changing the road", () => {
+  const edge = { id: "ab", a: "a", b: "b" };
+  const bay = { edges: ["ab"], start: [0, 0], point: [0, 25], heading: Math.PI / 2,
+    radius: 5, distance: 25, height: 12, polygon: [[-6, -2], [-6, 30], [6, 30], [6, -2]] };
+  const roads = { nodes: { a: [-50, 0], b: [50, 0] },
+    elevation: { node_heights: { a: 2, b: 2 } }, data: { gas_bays: [bay] } };
+  const at = y => surfacePose(roads, edge, { x: 0, y }, Math.PI / 2);
+  assert.equal(at(0).height, 2);
+  assert.equal(at(5).height, 2);
+  assert.equal(at(15).height, 7);
+  assert.equal(at(15).grade, .5);
+  assert.equal(at(25).height, 12);
+});
+
 test("OSM layer-only roads are rendered on their own vertical level", () => {
   assert.equal(isElevatedRoad({ layer: "1", bridge: "no", tunnel: "no" }), true);
   assert.equal(isTunnelRoad({ layer: "-1", bridge: "no", tunnel: "no" }), true);

@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from facilities import walls_overlap
+from spatial import spatial_keys
 
 if __package__:
     from .prepare_map import xy
@@ -177,14 +178,11 @@ def build(source_path: Path, map_path: Path, models_path: Path,
     replaced = {
         index for feature in models["features"] for index in feature["replaces"]
     }
-    buildings = [
-        (index, shape) for index, shape in enumerate(district["backdrop"])
-        if shape["kind"] == "building" and index not in replaced
-    ]
-    replaced_buildings = [
-        (index, shape) for index, shape in enumerate(district["backdrop"])
-        if shape["kind"] == "building" and index in replaced
-    ]
+    building_cells = {}
+    for index, shape in enumerate(district["backdrop"]):
+        if shape["kind"] == "building":
+            for cell in spatial_keys(shape["points"]):
+                building_cells.setdefault(cell, []).append(index)
     left, top, right, bottom = district["bounds"]
     exclusions = {"unsuitable": 0, "missing_position": 0, "outside_bounds": 0,
                   "no_nearby_facade": 0, "overlap": 0}
@@ -216,6 +214,10 @@ def build(source_path: Path, map_path: Path, models_path: Path,
         if not left <= point[0] <= right or not top <= point[1] <= bottom:
             exclusions["outside_bounds"] += 1
             continue
+        nearby = sorted({index for cell in spatial_keys([point], MAX_FACADE_DISTANCE)
+                         for index in building_cells.get(cell, ())})
+        buildings = [(index, district["backdrop"][index]) for index in nearby if index not in replaced]
+        replaced_buildings = [(index, district["backdrop"][index]) for index in nearby if index in replaced]
         facade = nearest_wall(point, buildings, replaced_buildings)
         if facade is None:
             exclusions["no_nearby_facade"] += 1

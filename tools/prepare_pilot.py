@@ -3,12 +3,14 @@
 import hashlib
 import json
 import math
-import heapq
 from pathlib import Path
 import struct
 import urllib.request
 
-from pyproj import Transformer
+if __package__:
+    from .grade_limits import grade_envelope, grade_neighbors
+else:
+    from grade_limits import grade_envelope, grade_neighbors
 
 ROOT = Path(__file__).resolve().parents[1]
 URL = ("https://data.map.gov.hk/api/3d-data/3dsd/WGS84/infrastructure/"
@@ -34,7 +36,37 @@ def accessor(gltf, binary, index):
     return [struct.unpack_from(fmt, binary, offset + i * stride) for i in range(spec["count"])]
 
 
+def fit_anchor_heights(document, existing, anchors):
+    if not anchors or not anchors.keys() <= existing.keys():
+        raise ValueError("Pilot reference anchors are missing from the road graph")
+    neighbors = grade_neighbors(document["nodes"], document["edges"])
+    upper = grade_envelope(neighbors, anchors)
+    lower = grade_envelope(neighbors, {n: -z for n, z in anchors.items()})
+    if any(n not in upper or -lower[n] > upper[n] + 1e-6 for n in existing):
+        raise ValueError("Pilot reference anchors conflict with the road graph")
+    for n in existing:
+        existing[n] = round(max(-lower[n], min(upper[n], existing[n])), 6)
+
+
+def pilot_reference(document, elevation):
+    pilot = elevation["pilot"]
+    road_ids = {pilot["bridge"], pilot["ground"]}
+    roads = {edge["id"]: {key: edge[key] for key in ("a", "b", "way", "layer", "bridge", "tunnel")}
+             for edge in document["edges"] if edge["id"] in road_ids}
+    road_nodes = {node: document["nodes"][node] for edge in roads.values()
+                  for node in (edge["a"], edge["b"])}
+    return {
+        "schema": 1, "origin": document["origin"], "pilot": pilot, "roads": roads,
+        "road_nodes": road_nodes,
+        "anchors": {node: {"point": document["nodes"][node], "height": elevation["node_heights"][node]}
+                    for node in pilot["profile_nodes"]},
+        "node_quality": elevation["node_quality"],
+    }
+
+
 def build():
+    from pyproj import Transformer
+
     document = json.loads((ROOT / "data/district.json").read_text())
     with urllib.request.urlopen(URL, timeout=120) as response:
         raw = response.read(5_000_001)
@@ -150,28 +182,7 @@ def build():
                 anchors[b], changed = anchors[a] + limit, True
         if not changed:
             break
-    neighbors = {n: [] for n in existing}
-    for edge in edges:
-        limit = math.dist(document["nodes"][edge["a"]], document["nodes"][edge["b"]]) * .12
-        neighbors[edge["a"]].append((edge["b"], limit))
-        neighbors[edge["b"]].append((edge["a"], limit))
-    def envelope(sign):
-        costs = {n: sign * z for n, z in anchors.items()}
-        queue = [(z, n) for n, z in costs.items()]
-        heapq.heapify(queue)
-        while queue:
-            cost, n = heapq.heappop(queue)
-            if cost != costs[n]:
-                continue
-            for nxt, length in neighbors[n]:
-                candidate = cost + length
-                if candidate < costs.get(nxt, math.inf):
-                    costs[nxt] = candidate
-                    heapq.heappush(queue, (candidate, nxt))
-        return costs
-    upper, lower = envelope(1), envelope(-1)
-    for n in existing:
-        existing[n] = round(max(-lower[n], min(upper[n], existing[n])), 6)
+    fit_anchor_heights(document, existing, anchors)
     elevation["node_quality"] = {n: "official-model-relative-profile; estimated-datum-alignment; grade-limited"
                                  for n in anchors}
     pilot.update({"status": "OSM disconnected crossing confirmed by official infrastructure model footprint",
@@ -182,6 +193,8 @@ def build():
                   "license_terms": "https://portal.csdi.gov.hk/csdi-webpage/apidoc/3d-spatial-data-api"})
     elevation["pilot"] = pilot
     (ROOT / "data/elevation.json").write_text(json.dumps(elevation, separators=(",", ":")))
+    reference = pilot_reference(document, elevation)
+    (ROOT / "data/pilot-reference.json").write_text(json.dumps(reference, separators=(",", ":")))
     print(f"Pilot {pilot['bridge_name']} over {pilot['ground_name']}: {pilot['point']}; {len(clipped)} clipped model triangles")
 
 

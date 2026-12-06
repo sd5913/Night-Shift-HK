@@ -193,7 +193,7 @@ test("official building reference supports the roundabout within the 10% frame-t
     const [source, stops] = await Promise.all(["/api/map", "/api/stops"].map(url =>
       fetch(url).then(response => response.json())));
     const { Map3DView } = await import("/map3d.mjs?v=official-buildings-8");
-    const { surfacePose } = await import("/elevation.mjs?v=tunnel-clearance-1");
+    const { surfacePose } = await import("/elevation.mjs?v=gas-forecourts-1");
     const { roadWidth } = await import("/road-width.mjs");
     const THREE = await import("/vendor/three/three.module.min.js");
     const data = { ...source, backdrop: original.backdrop,
@@ -317,7 +317,7 @@ test("official building reference supports the roundabout within the 10% frame-t
 test("layer-only OSM roads build an elevated deck instead of a ground road", async ({ page }) => {
   await page.goto("/");
   const tile = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const edge = { id: "layer-one", a: "a", b: "b", way: 1, kind: "primary", width: 10,
       layer: "1", bridge: "no", tunnel: "no", oneway: true };
     const tiles = [];
@@ -345,8 +345,8 @@ test("Olympian Park renders above the restored station road without hiding the t
     document.querySelector("#welcome").close();
     const data = await (await fetch("/api/map")).json();
     const stops = await (await fetch("/api/stops")).json();
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
-    const { surfacePose } = await import("/elevation.mjs?v=tunnel-clearance-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { surfacePose } = await import("/elevation.mjs?v=gas-forecourts-1");
     const canvas = document.createElement("canvas");
     canvas.id = "park-check";
     canvas.style.cssText = "position:fixed;inset:0;z-index:10000;width:100vw;height:100vh";
@@ -386,8 +386,8 @@ test("Nathan Road stays drivable beneath the Gascoigne flyover", async ({ page }
   const result = await page.evaluate(async () => {
     const data = await (await fetch("/api/map")).json();
     const { RoadNetwork } = await import("/physics.mjs?v=tunnel-clearance-1");
-    const { surfacePose } = await import("/elevation.mjs?v=tunnel-clearance-1");
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { surfacePose } = await import("/elevation.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const roads = new RoadNetwork(data);
     const previous = roads.edges.get("436371172:1:9891388476");
     const following = roads.edges.get("987256904:0:5057028185");
@@ -441,8 +441,8 @@ test("Central Kowloon Bypass roof remains below the overlapping ground road", as
   const result = await page.evaluate(async () => {
     const data = await (await fetch("/api/map")).json();
     const { RoadNetwork, project } = await import("/physics.mjs?v=tunnel-clearance-1");
-    const { surfacePose } = await import("/elevation.mjs?v=tunnel-clearance-1");
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { surfacePose } = await import("/elevation.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const roads = new RoadNetwork(data);
     const tunnel = roads.edges.get("504423499:2:13108582004");
     const ground = roads.edges.get("1389172580:0:12859244962");
@@ -521,8 +521,8 @@ test("elevated driving keeps bounded geometry work while preserving the shift", 
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
-    const { RoadNetwork } = await import("/physics.mjs?v=closure-barriers-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { RoadNetwork } = await import("/physics.mjs?v=gas-forecourts-1");
     window.elevationTiming = {};
     for (const [prototype, name] of [[Map3DView.prototype, "render"], [Map3DView.prototype, "ribbonGeometry"],
       [RoadNetwork.prototype, "constrain"], [RoadNetwork.prototype, "bodyFits"]]) {
@@ -558,8 +558,8 @@ test("offline terrain, source bridge, taxi poses and road-surface guides remain 
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
-    const { surfacePose } = await import("/elevation.mjs?v=tunnel-clearance-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { surfacePose } = await import("/elevation.mjs?v=gas-forecourts-1");
     const data = await (await fetch("/api/map")).json();
     const stops = await (await fetch("/api/stops")).json();
     const canvas = document.createElement("canvas");
@@ -616,7 +616,7 @@ test("offline terrain, source bridge, taxi poses and road-surface guides remain 
       frames.push(performance.now() - before);
     }
     const transportCounts = Object.fromEntries(["taxi", "bus", "mtr"].map(kind => [kind,
-      view.scene.children.filter(mesh => mesh.name === `transport-${kind}-signs`)
+      view.transportGroup.children.filter(mesh => mesh.name === `transport-${kind}-signs`)
         .reduce((sum, mesh) => sum + mesh.count, 0)]));
     const expectedTransport = Object.fromEntries(["taxi", "bus", "mtr"].map(kind => [kind,
       data.transport.filter(feature => feature.kind === kind).length]));

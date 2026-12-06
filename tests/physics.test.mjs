@@ -4,7 +4,7 @@ import {
   stepCar, RoadNetwork, project, angleDifference, STEERING_SENSITIVITY, STEERING_RESPONSE_SECONDS, BOUNDARY_DRAG,
 } from "../web/physics.mjs";
 
-function network({ stacked = false, crossing = false, body = false, taxiBays = [] } = {}) {
+function network({ stacked = false, crossing = false, body = false, taxiBays = [], gasBays = [] } = {}) {
   const nodes = { a: [0, 0], b: [60, 0], c: [120, 0], d: [60, 60], x: [30, -60], y: [30, 60] };
   const edges = [
     { id: "ab", a: "a", b: "b", way: 1, kind: "residential", length: 60 },
@@ -14,7 +14,7 @@ function network({ stacked = false, crossing = false, body = false, taxiBays = [
   if (crossing) edges.push({ id: "xy", a: "x", b: "y", way: 4, kind: "primary", layer: "1", length: 120 });
   for (const e of [...edges]) edges.push({ ...e, id: `~${e.id}`, a: e.b, b: e.a, wrongway: true });
   return new RoadNetwork({
-    nodes, edges, bounds: [-100, -100, 200, 200], taxi_bays: taxiBays,
+    nodes, edges, bounds: [-100, -100, 200, 200], taxi_bays: taxiBays, gas_bays: gasBays,
     branch_levels: Object.fromEntries(edges.map(e => [e.id, [stacked && e.way === 3 ? "1" : "0", "no", "no"]])),
     driving: { taxi_radius: 2.5, ...(body ? { taxi_length: 5.4, taxi_width: 2.6 } : {}),
       widths: { residential: 10, primary: 16 },
@@ -23,6 +23,17 @@ function network({ stacked = false, crossing = false, body = false, taxiBays = [
 }
 const carAt = (x = 20, y = 0) => ({ x, y, speed: 0, heading: 0, edge: "ab" });
 const freeDriving = { maxSpeed: 160 / 3.6, acceleration: 7 };
+
+test("road network initializes with hundreds of thousands of edges", () => {
+  const edge = { id: "ab", a: "a", b: "b", way: 1, kind: "residential", length: 60 };
+  const roads = new RoadNetwork({
+    nodes: { a: [0, 0], b: [60, 0] },
+    edges: Array.from({ length: 200_000 }, (_, i) => ({ ...edge, id: `edge-${i}` })),
+    bounds: [0, 0, 60, 0], branch_levels: {},
+    driving: { taxi_radius: 2.5, widths: { residential: 10 } },
+  });
+  assert.equal(roads.maxRadius, 2.5);
+});
 
 test("taxi bays extend the connected driving surface but queued taxis block movement", () => {
   const bay = { id: "stand", edge: "ab", edges: ["ab", "~ab"],
@@ -39,6 +50,32 @@ test("taxi bays extend the connected driving surface but queued taxis block move
   const stopped = roads.constrain({ x: 25, y: 6.5 }, { x: 40, y: 6.5 }, 0, edge, new Set());
   assert.ok(roads.queueClear(stopped, 0, edge));
   assert.ok(stopped.x < 35, "the swept path cannot jump through the taxi ahead");
+});
+
+test("gas station access connects the road to the forecourt without opening unrelated roads", () => {
+  const bay = { id: "fuel", edge: "ab", edges: ["ab", "~ab"],
+    polygon: [[24, 0], [24, 30], [36, 30], [36, 0]] };
+  const roads = network({ body: true, gasBays: [bay] });
+  const edge = roads.edges.get("ab");
+  assert.ok(roads.bodyFits({ x: 30, y: 25 }, Math.PI / 2, edge));
+  assert.ok(roads.match({ x: 30, y: 25 }, Math.PI / 2, edge));
+  const entered = roads.constrain({ x: 30, y: 0 }, { x: 30, y: 25 }, Math.PI / 2, edge, new Set());
+  assert.ok(Math.abs(entered.y - 25) < 1e-6);
+  assert.equal(roads.bodyFits({ x: 40, y: 25 }, Math.PI / 2, edge), false);
+  assert.equal(roads.match({ x: 30, y: 25 }, 0, roads.edges.get("bc")), null);
+});
+
+test("gas driveway retains its parent road when crossing a connected junction", () => {
+  const bay = { id: "fuel", edge: "ab", edges: ["ab", "~ab"],
+    polygon: [[54, -2], [54, 35], [66, 35], [66, -2]] };
+  const roads = network({ body: true, gasBays: [bay] });
+  let edge = roads.edges.get("ab");
+  for (let y = 0; y <= 30; y++) {
+    const match = roads.match({ x: 60, y }, Math.PI / 2, edge);
+    assert.ok(match, `lost the driveway at ${y} m`);
+    edge = match.edge;
+  }
+  assert.ok(bay.edges.includes(edge.id));
 });
 
 test("a handbrake tap starts a momentum-driven slide that countersteering can shorten", () => {
@@ -713,6 +750,40 @@ test("the taxi body stops before the visible barrier at a closed junction exit",
     `taxi front ${car.x + roads.driving.taxi_length / 2} crossed the barrier at x=65`);
 });
 
+test("a segment closure blocks both directions without closing the adjacent same-way road", () => {
+  const roads = network({ body: true });
+  for (const id of ["bc", "~bc"]) roads.edges.get(id).way = 1;
+  const closed = new Set(["1:b:c"]), car = { ...carAt(50), speed: 8 };
+  const gate = roads.closureBarriers(closed).filter(barrier => barrier.edge.id === "bc")
+    .sort((a, b) => a.x - b.x)[0];
+  assert.ok(gate);
+  for (let i = 0; i < 120; i++) stepCar(car, { gas: true }, 1 / 60, { roads, closed });
+  assert.ok(car.x + roads.driving.taxi_length / 2 <= gate.x + 1e-6,
+    "the taxi cannot cross the closed segment's exposed barrier");
+  assert.notEqual(car.edge, "bc");
+  assert.equal(roads.match({ x: 90, y: 0 }, 0, roads.edges.get("bc"), null, null, 0, closed), null);
+  assert.equal(roads.match({ x: 90, y: 0 }, Math.PI, roads.edges.get("~bc"), null, null, 0, closed), null);
+});
+
+test("overlapping closed roads retain gates without blocking an open crossing", () => {
+  const nodes = { a: [0, 0], b: [-2.37, 2.79], c: [-4.54, .99], d: [-.85, -2.26],
+    x: [-30, -30], y: [30, 30] };
+  const edges = [
+    { id: "ab", a: "a", b: "b", way: 1, kind: "service", width: 3 },
+    { id: "cd", a: "c", b: "d", way: 2, kind: "service", width: 3 },
+  ];
+  const data = { nodes, edges, bounds: [-40, -40, 40, 40], driving: network({ body: true }).driving };
+  const roads = new RoadNetwork(data), closed = new Set(["1:a:b", "2:c:d"]);
+  const gates = roads.closureBarriers(closed);
+  assert.ok(gates.some(gate => gate.edge.id === "ab"));
+  assert.ok(gates.some(gate => gate.edge.id === "cd"));
+
+  const crossing = { id: "xy", a: "x", b: "y", way: 3, kind: "primary", width: 20 };
+  const crossingRoads = new RoadNetwork({ ...data, edges: [...edges, crossing] });
+  assert.equal(crossingRoads.closureBarriers(closed).length, 0,
+    "open crossing footprints still suppress obstructive gates");
+});
+
 test("closure barriers stop reversing entry but leave the crossing road clear", () => {
   const roads = network({ body: true }), closed = new Set([2]);
   const reverse = { ...carAt(60), heading: Math.PI, speed: -4 };
@@ -846,11 +917,16 @@ test("brake upgrades shorten stops while preserving more grip", () => {
 
 test("durability upgrade reduces speed lost on road-edge contact", () => {
   const roads = network({ body: true });
-  const standard = { ...carAt(20, 3.7), speed: 8 };
-  const reinforced = { ...standard };
-  stepCar(standard, { gas: true, right: true }, 1 / 60, { roads });
-  stepCar(reinforced, { gas: true, right: true }, 1 / 60, { roads, durability: 3 });
-  assert.ok(reinforced.speed > standard.speed);
+  for (const speed of [8, -4]) {
+    const standard = { ...carAt(20, 3.7), speed };
+    const reinforced = { ...standard };
+    for (let frame = 0; frame < 20; frame++) {
+      const input = { gas: speed > 0, brake: speed < 0 };
+      stepCar(standard, input, 1 / 60, { roads, acceleration: 0 });
+      stepCar(reinforced, input, 1 / 60, { roads, acceleration: 0, durability: 3 });
+    }
+    assert.ok(Math.abs(reinforced.speed) > Math.abs(standard.speed));
+  }
 });
 
 test("preview highlights the full road ahead even stopped or beyond the old horizon, without advancing popup timing", () => {

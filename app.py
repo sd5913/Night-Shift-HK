@@ -1,4 +1,6 @@
 from pathlib import Path
+from functools import lru_cache
+import hashlib
 import json
 import logging
 import mimetypes
@@ -145,6 +147,44 @@ def health() -> dict:
     return {"status": "ok", "dataset": roads.version}
 
 
+@lru_cache(maxsize=1)
+def road_geometry_fingerprint() -> str:
+    digest = hashlib.sha256(visual_map.core)
+    for path in sorted(path for path in (ROOT / "web").rglob("*")
+                       if path.is_file() and path.suffix in {".js", ".mjs"}):
+        digest.update(path.relative_to(ROOT).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+    digest.update(b"tools/prepare_road_geometry.mjs\0")
+    digest.update((ROOT / "tools" / "prepare_road_geometry.mjs").read_bytes())
+    return digest.hexdigest()
+
+
+@app.get("/api/road-geometry")
+def road_geometry_manifest() -> dict:
+    fingerprint = road_geometry_fingerprint()
+    path = ROOT / "data" / "road-geometry" / fingerprint / "manifest.json"
+    if not path.is_file():
+        return {"available": False}
+    manifest = json.loads(path.read_text())
+    if manifest.get("fingerprint") != fingerprint or not isinstance(manifest.get("batches"), int) or manifest["batches"] <= 0:
+        raise HTTPException(status_code=500, detail="Invalid offline road geometry manifest")
+    return manifest
+
+
+@app.get("/api/road-geometry/{fingerprint}/{batch}")
+def road_geometry_batch(fingerprint: str, batch: int) -> FileResponse:
+    manifest = road_geometry_manifest()
+    if fingerprint != manifest.get("fingerprint") or batch < 0 or batch >= manifest.get("batches", 0):
+        raise HTTPException(status_code=404, detail="Road geometry batch not found")
+    path = ROOT / "data" / "road-geometry" / fingerprint / f"{batch}.bin.gz"
+    if not path.is_file():
+        raise HTTPException(status_code=500, detail=f"Road geometry batch {batch} is missing")
+    return FileResponse(path, media_type="application/octet-stream", headers={
+        "Content-Encoding": "gzip", "Cache-Control": "public, max-age=31536000, immutable",
+    })
+
+
 def cached_map_response(request: Request, content: bytes, tag: str, immutable: bool = False) -> Response:
     headers = {"ETag": f'W/"{tag}"', "Vary": "Accept-Encoding",
                "Cache-Control": "public, max-age=31536000, immutable" if immutable else "no-cache"}
@@ -200,7 +240,10 @@ def transport_source() -> FileResponse:
 @app.get("/api/stops")
 def stops() -> list[dict]:
     return [
-        {"id": s.id, "name": s.name, "zh": s.zh, "edge": s.edge, "point": s.point}
+        {
+            "id": s.id, "name": s.name, "zh": s.zh, "edge": s.edge, "point": s.point,
+            **({"kind": "fuel", "map_point": s.anchor} if s.id.startswith("fuel-") else {}),
+        }
         for s in game.stops.values()
     ]
 

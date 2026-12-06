@@ -1,8 +1,15 @@
 # Night Shift HK
 
-A single-player browser taxi game set on OpenStreetMap roads in Mong Kok and
-Yau Ma Tei. Drive in 3D or 2D, take dispatch orders or street hails, and earn
+A single-player browser taxi game set on OpenStreetMap roads across Kowloon.
+Drive in 3D or 2D, take dispatch orders or street hails, and earn
 simulated fares. The game is not a navigation tool.
+
+The expanded map is an early preview. Server startup can take over a minute,
+and 3D can still load slowly with the offline geometry package. Without a matching
+package, road construction can take several minutes; switch to 2D in the welcome
+settings for a quicker preview. Some unsafe road segments are gated, three turn
+restrictions remain unresolved, and two rules are estimated. Tunnel portal
+visuals and full-map gameplay have not yet been verified.
 
 ## Run locally
 
@@ -66,14 +73,33 @@ open the map or zoom.
 - Routes are suggestions, but GPS routing follows the packaged road directions
   and supported turn restrictions. Wrong-way driving and restricted turns
   remain possible with warnings. Closed roads block entry and appear as black-and-yellow
-  map stripes with barriers at their exposed ends; traffic and closures are simulated, not live.
+  map stripes with barriers at their exposed ends where road geometry permits;
+  a short closed segment entirely covered by a crossing may lack a visible gate.
+  Traffic and closures are simulated, not live.
+  Some incomplete restrictions may be estimated from connected road directions;
+  these are game approximations, not verified legal turns. Unresolved restrictions
+  remain recorded rather than being silently invented.
+  At the current map edge, truncated one-way roads may lack a legal GPS route
+  into or out of the district. After drop-off, the game warns if GPS cannot
+  find a legal route to the nearest gas station; recovery costs up to HK$20.
+  Physical segments involved in unresolved width conflicts are closed in both
+  directions until better data is available, with the usual closure barriers.
+  An optional version-checked `data/safety-closures.json` can record additional
+  segments closed to place gates safely; each entry identifies an edge and reason.
+  Tunnel segments with unresolved clearance or portal grades are also closed;
+  their unsafe 3D surfaces are omitted. In 3D, closure gates are black-and-yellow
+  gates and mapped road ends at the map edge have red-and-white gates.
 - The taxi is confined to connected road corridors. Road-edge contact can slow
   or slide it; disconnected flyovers cannot be crossed between levels. If stuck
-  pause and choose **Return to rest stop**. If fuel runs out, the taxi coasts
+  pause and choose **Go to nearest gas station**. If fuel runs out, the taxi coasts
   to a stop; an onboard passenger leaves without paying and costs a $100
   penalty. Once stopped and the passenger has left, choose recovery manually;
-  recovery does not add fuel. Refuel or buy
-  upgrades at the blue rest stop. The base arcade speed cap is 160 km/h, rising
+  recovery does not add fuel. Refuel or buy upgrades at the blue rest stop or an
+  orange gas-station marker. Drive along the estimated access to its forecourt
+  and stop without a passenger to open the garage automatically; with a
+  passenger aboard, station service is unavailable. Access routes and fuel
+  station structures are game approximations, not surveyed layouts; building
+  openings are visual estimates. The base arcade speed cap is 160 km/h, rising
   to 175 km/h with the top engine tier before traffic and slope limits; this is
   not a real vehicle specification or speed limit.
   Five shift-only upgrade tracks have three sequential tiers: engine tuning raises
@@ -88,8 +114,9 @@ open the map or zoom.
   Stop at the rear to join the queue, then drive forward as taxis ahead depart.
   Queued taxis block driving through them. Phone passengers at a stand can board
   when you stop safely within 13 m of the bay, without waiting in the queue;
-  without a phone order, press **E** at the front to collect the first waiting
-  passenger group. Both NPC taxis and the player wait if the passenger line is
+  without a phone order, once the taxis ahead have departed, stop anywhere in
+  the bay and press **E** to collect the first waiting passenger group.
+  Both NPC taxis and the player wait if the passenger line is
   empty. Groups have 1–4 people, wait in compact clusters (pairs, triangles or
   two short rows), and move forward together as others board. Groups queue in
   order with gaps between them, rather than one single-file line of people.
@@ -223,8 +250,50 @@ view. Reduced motion skips the story and camera transition.
 
 The packaged data includes the road graph, buildings, parks, named places,
 transport locations, road widths and elevation. The browser receives the road
-graph at startup and streams visual chunks as needed. The map popup and minimap
-share the chunk cache; chunk download errors are shown and retried.
+graph at startup and streams building, park, roof and transport-marker chunks as needed.
+The map popup and minimap share the chunk cache; chunk download errors are shown and retried.
+Their closure and traffic overlay road list, also shared by 3D, is reused until those inputs change.
+3D requests use the actual camera frustum out to the fog boundary plus 48 m, slightly widened
+at the sides, with a 96 m nearby safety buffer for turns and reversing. Visible/front chunks
+are downloaded and built before the margin and rear buffer; camera interests refresh at most
+four times per second. The minimap and map popup request only their own visible rectangle
+plus 48 m, rather than restoring a large circular preload area.
+The 64-chunk decoded-data cache remains available for revisits, but cached distant chunks
+do not keep 3D buildings, signs or boundary meshes alive. City overlap workers process only
+the camera-local footprint set. Boundary outlines follow the current camera interest,
+including road-only chunks, and remain hidden in normal rendering. Global road construction
+computes boundaries by road way for roadside rails, using a bounded cache rather than
+retaining a whole-map line collection; evicted ways may need recalculation. Driving data,
+road surfaces and terrain are still loaded globally. A matching offline road-geometry
+package loads the global roads, junctions and curb markings in bounded batches. If the
+package is unavailable, the browser calculates them instead: curb markings are computed
+in overlapping tiles and transferred from a worker in bounded batches. The final
+3D geometry is still global. The welcome preview redraws less often while roads are
+being prepared so loading does not monopolize each frame;
+chunk-download failures do not yet prevent movement.
+City construction retains still-needed unfinished groups across chunk/camera updates instead
+of repeatedly restarting them. Large building-model appends are split into 256-triangle slices
+inside the existing cooperative 4 ms frame budget; indivisible geometry operations can still
+exceed that budget. Road surfaces, terrain geometry and driving safety remain global.
+High-resolution 3D terrain detail keeps its existing resolution and complete mip chain.
+It prepares up to 64 m ahead of travel, reuses coverage with a border margin, and
+discards tiles the taxi has outrun or whose local footprints changed. Distant chunk
+arrivals do not invalidate an otherwise unchanged detail tile. Texture replacement
+still uploads at most 2 MiB per frame and swaps only after all mip levels are ready.
+Its renderer-owned typed-pixel upload avoids synchronous unpack-state queries while
+preserving texture binding state, row orientation and every mip level. It relies on the
+vendored Three.js texture handle/binding cache and leaves unpack row/skip states at
+their WebGL defaults. Road-fade checks use a static spatial index around the camera/taxi,
+follow connections only within fog visibility, and update affected or previously faded
+meshes rather than scanning all global roads. Garage shells still fade as a whole way.
+Rain density, appearance and surface interactions are unchanged.
+
+To rebuild the offline package, start the server and run
+`node --max-old-space-size=8192 tools/prepare_road_geometry.mjs http://127.0.0.1:8000`.
+The build can take several minutes and requires substantial memory and disk space. Packages are stored under
+`data/road-geometry/` and are selected using a hash of the complete map, web
+JavaScript sources and builder; rebuild after any of these changes. An interrupted build is not
+used. The package affects rendering only, not driving physics or safety closures.
 The 3D roadside double-yellow stripes are 6 cm wide, with their centres
 14 cm and 28 cm inside the road edge; road widths and collision boundaries
 are unchanged.
@@ -323,23 +392,22 @@ The renderer also skips attachments on buildings with elevated floors, road
 openings, unsuitable heights, or platform/podium geometry, so the attached
 counts below are not a guarantee that every facade is displayed.
 
-`data/facility-source.osm.json` retains the bounded original Overpass snapshot
-for 22.304–22.324°N, 114.161–114.178°E (OSM timestamp
-2026-07-15T15:22:01Z). The build recognized 639 applicable facilities and
-attached 511 to 426 existing buildings: 70 were unsuitable (44 had explicit
-private, indoor or non-ground-level tags, and 26 were roadside parking tagged
-`parking=street_side` or `parking=lane`), 2 were outside the district, 33 lacked a
-suitable nearby facade, and 23 overlapping attachments were omitted.
+`data/facility-source.osm.json` retains the original bounded Overpass snapshot
+(OSM timestamp 2026-07-15T15:22:01Z) and Kowloon additions from the
+2026-12-04 Geofabrik Hong Kong extract. The build recognized 3,114 applicable
+facilities and attached 2,300 to 1,830 existing buildings: 374 were unsuitable,
+13 lacked positions, 343 lacked a suitable nearby facade, and 84 overlapping
+attachments were omitted.
 Roadside parking is not represented as a car-park building entrance.
 Overlaps on the same building wall are resolved deterministically: mapped
 Circle K and 7-Eleven features are processed first, then all other features;
 ties are ordered by OSM element type and numeric ID. No shifting to invented
 storefront positions is performed. Total and per-kind overlap omissions are
 recorded as `coverage.excluded.overlap` and `coverage.overlap_by_kind`.
-The attached counts are Circle K 20, 7-Eleven 64, generic
-convenience 19, mall 15, restaurant 317, marketplace 12, fuel 7, parking 9,
-multi-storey parking 16, hospital 2, clinic 13, worship 13, temple 1, fire
-station 2, and police 1. No `shop=street_vendor` features were present, so none
+The attached counts are Circle K 72, 7-Eleven 220, generic
+convenience 94, mall 84, restaurant 1,205, marketplace 44, fuel 37, parking 115,
+multi-storey parking 144, hospital 12, clinic 79, worship 142, temple 15, fire
+station 20, and police 17. No `shop=street_vendor` features were present, so none
 are invented. Circle K and 7-Eleven are distinguished only from mapped OSM
 brand/name tags; other convenience shops stay generic. Untagged floor/access
 details cannot be inferred from this snapshot.
@@ -375,8 +443,19 @@ python -X utf8 -m tools.prepare_facilities
 
 `prepare_map.py` rebuilds the district graph, road widths and places from the
 existing `data/source.osm.json`. Use `python -X utf8 tools/prepare_map.py --download`
-to replace that extract with a fresh bounded download. `prepare_elevation.py`
-reuses the retained district DTM; add `--refresh` to download new DTM samples.
+to replace that extract with a fresh bounded download. It also writes
+`data/map-boundaries.json`; use `python -X utf8 tools/prepare_map.py --boundaries-only`
+to regenerate that version-checked sidecar from the existing map and source.
+Inferred directional turn rules are recorded in `inferred_restrictions` with
+their source relation, angle and candidate count. Rules without a plausible
+connected turn remain in `unsupported_restrictions`. Length-related conditions
+at 7 m or above are treated as not applying to the prototype taxi, including
+the estimated interpretation of malformed `lenght` and `maxlength` tags;
+the original tags remain in `conditional_notes`.
+`prepare_elevation.py`
+reuses the retained district DTM; add `--refresh` to download new DTM samples
+when the map bounds change. It reapplies the retained offline pilot reference,
+and rejects changed pilot roads or anchor geometry instead of silently dropping it.
 Rebuild elevation after changing the map, then rebuild the building reference
 after changes to the district, elevation or road widths. Stale references cause
 an explicit startup error rather than silently rendering misaligned structures.
@@ -399,10 +478,13 @@ visuals](#facility-facade-visuals) for coverage and attribution. UTF-8 mode make
 text decoding consistent on Windows. Review dataset versions, provenance and
 attribution after refreshing; restart the server and reload the page. A fresh
 OSM download may differ from the checked-in supplemented extract.
+The transport package retains its original OSM API snapshot and adds Kowloon
+locations from the attributed 2026-12-04 Geofabrik extract.
 
 The road-width audit records connected junction and tagged lane-transition
 overlaps separately from unresolved close-road pairs. The widths and junction
-geometry remain estimates; other unresolved pairs still produce a warning.
+geometry remain estimates; unresolved pairs produce a warning and close the
+affected physical segments.
 
 ## Tests
 

@@ -1,17 +1,226 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { VisualStream, VISUAL_CHUNK_CACHE_LIMIT } from "../web/map-stream.mjs";
 import { SpatialGrid, pointBounds } from "../web/spatial-grid.mjs";
 import { Map3DView } from "../web/map3d.mjs";
+import { MapView } from "../web/map.mjs";
 import { surfacePose, isElevatedRoad, isGroundRoad } from "../web/elevation.mjs";
 import { staticCollisionLines } from "../web/collision-lines.mjs";
 import { appendFacilityFacade } from "../web/facility-facades.mjs";
 import { advertStyle, advertAspect, advertSize, facilityAdvertStyle, appendAdvertSign } from "../web/advertisement-signs.mjs";
+import { decodeRoadGeometry } from "../web/road-geometry-cache.mjs";
 import { roadWidth } from "../web/road-width.mjs";
 import * as THREE from "../web/vendor/three/three.module.min.js";
+import polygonClipping from "../web/vendor/polygon-clipping/polygon-clipping.mjs";
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("offline road batches decode float buffers and reject invalid offsets", () => {
+  const header = new TextEncoder().encode(JSON.stringify([{ type: "tile", tile: {
+    yellow: { $float32: [0, 3] },
+  } }]));
+  const offset = Math.ceil((header.length + 4) / 4) * 4;
+  const buffer = new ArrayBuffer(offset + 12);
+  new DataView(buffer).setUint32(0, header.length, true);
+  new Uint8Array(buffer, 4, header.length).set(header);
+  new Float32Array(buffer, offset, 3).set([1, 2, 3]);
+  assert.deepEqual([...decodeRoadGeometry(buffer)[0].tile.yellow], [1, 2, 3]);
+  assert.throws(() => decodeRoadGeometry(buffer.slice(0, -4)), /Invalid road geometry buffer/);
+});
+
+test("offline road records preserve edge ownership and reject missing owners", () => {
+  const edge = { id: "road", way: 1, a: "a", b: "b" };
+  const closed = { id: "closed", way: 2, a: "b", b: "c" };
+  const added = [];
+  const record = { type: "tile", tile: { deck: new Float32Array(9),
+    roadRanges: { deck: [{ edge: "road", start: 0, end: 3 }] } } };
+  const cache = { records: [record], done: true, release() {} };
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    roadCache: cache, data: { clearance_closed_segments: ["2:b:c"] },
+    groundMap: { unique: [edge, closed] }, edges: new Map([[edge.id, edge], [closed.id, closed]]),
+    addPilotBridge() {}, addRoadTile(tile) { added.push(tile); },
+  });
+  assert.doesNotThrow(() => { for (const ignored of view.cachedRoadSurfaceGeometry()) {} });
+  assert.equal(added[0].roadRanges.deck[0].edge, edge);
+  assert.deepEqual(view.roadFadeNeighbors.get("b"), [edge]);
+  cache.records = [{ type: "tile", tile: { roadRanges: { deck: [{ edge: "missing", start: 0, end: 3 }] } } }];
+  assert.throws(() => { for (const ignored of view.cachedRoadSurfaceGeometry()) {} }, /Invalid road geometry owner/);
+});
+
+test("road preparation advances without redrawing the growing scene on every frame", () => {
+  const previous = globalThis.document;
+  globalThis.document = { timeline: { currentTime: 1 } };
+  let steps = 0;
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: {}, edges: new Map(), camera: {}, cameraDrag: true,
+    ground: { material: {} }, terrainTiles: [],
+    preparationDraw: performance.now(), updateCameraHeading() {}, updateSkids() {},
+    roadBuildTask: { next() { steps++; return { value: "waiting", done: false }; } },
+    updateGroundDetail() { throw new Error("scene redraw"); },
+  });
+  try {
+    assert.doesNotThrow(() => view.render({ x: 0, y: 0, heading: 0 }, null, "en", null, null, true));
+    assert.equal(steps, 1);
+    assert.throws(() => view.render({ x: 0, y: 0, heading: 0 }, null, "en", null, null, false),
+      /scene redraw/);
+  } finally {
+    globalThis.document = previous;
+  }
+});
+
+test("offline builder packages road, junction and curb geometry", async () => {
+  const nodes = { a: [-30, 0], b: [0, 0], c: [30, 0], d: [0, 30] };
+  const edges = [
+    { id: "ab", a: "a", b: "b", way: 1, kind: "primary", width: 10 },
+    { id: "bc", a: "b", b: "c", way: 1, kind: "primary", width: 10 },
+    { id: "bd", a: "b", b: "d", way: 2, kind: "service", width: 6 },
+  ];
+  const elevation = { node_heights: { a: 5, b: 5, c: 5, d: 5 }, road_profiles: {},
+    road_junctions: {}, pilot: { triangles: [] } };
+  const data = { nodes, edges, elevation, bounds: [-50, -30, 50, 50], backdrop: [],
+    visualChunks: { version: "fixture" }, driving: { widths: {}, taxi_length: 5.4, taxi_width: 2.6 } };
+  const server = createServer((request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify(data));
+  });
+  const directory = await mkdtemp(join(tmpdir(), "road-geometry-test-"));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const process = spawn(globalThis.process.execPath,
+      ["tools/prepare_road_geometry.mjs", `http://127.0.0.1:${server.address().port}`, directory],
+      { env: globalThis.process.env });
+    let output = "";
+    process.stdout.on("data", chunk => { output += chunk; });
+    process.stderr.on("data", chunk => { output += chunk; });
+    const code = await new Promise((resolve, reject) => {
+      process.once("error", reject);
+      process.once("close", resolve);
+    });
+    assert.equal(code, 0, output);
+    const [fingerprint] = await readdir(directory);
+    const manifest = JSON.parse(await readFile(join(directory, fingerprint, "manifest.json")));
+    const records = [];
+    for (let i = 0; i < manifest.batches; i++) {
+      const decompressed = gunzipSync(await readFile(join(directory, fingerprint, `${i}.bin.gz`)));
+      const bytes = Uint8Array.from(decompressed);
+      records.push(...decodeRoadGeometry(bytes.buffer));
+    }
+    const expected = [];
+    const groundMap = Object.assign(Object.create(MapView.prototype),
+      { data, unique: edges, collisionLines: staticCollisionLines(data) });
+    groundMap.spatialIndexes();
+    const encodeRanges = ranges => ranges.map(({ edge, start, end }) => ({ edge: edge.id, start, end }));
+    const view = Object.assign(Object.create(Map3DView.prototype), {
+      data, nodes, elevation, edges: new Map(edges.map(edge => [edge.id, edge])), groundMap,
+      stream: {}, camera: { x: 0, y: 0 }, resources: [], structures: [],
+      scene: { add() {} }, curbWorkerPending: false, curbWorkerDone: true,
+      addPilotBridge() {},
+      addRoadTile(tile) {
+        const encoded = {};
+        for (const [key, value] of Object.entries(tile)) {
+          if (key === "roadRanges") encoded[key] = Object.fromEntries(
+            Object.entries(value).map(([kind, ranges]) => [kind, encodeRanges(ranges)]));
+          else if (key === "colors") encoded[key] = Object.fromEntries(
+            Object.entries(value).map(([kind, values]) => [kind, Float32Array.from(values)]));
+          else encoded[key] = Float32Array.from(value);
+        }
+        expected.push({ type: "tile", tile: encoded });
+      },
+      addRoadJoints(positions, colors, ranges) {
+        expected.push({ type: "joints", positions: Float32Array.from(positions),
+          colors: Float32Array.from(colors), ranges: encodeRanges(ranges) });
+      },
+    });
+    for (const ignored of view.roadSurfaceGeometry()) {}
+    for (const positions of view.curbMarkings(true))
+      if (positions) expected.push({ type: "tile", tile: { yellow: positions } });
+    assert.deepEqual(records, expected);
+    assert(records.some(record => record.type === "tile" && record.tile.deck?.length));
+    assert(records.some(record => record.type === "joints" && record.ranges.some(range => range.edge === "ab")));
+    assert(records.some(record => record.type === "tile" && record.tile.yellow?.length));
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("map spatial indexes do not construct unused global collision lines", () => {
+  const view = Object.assign(Object.create(MapView.prototype), {
+    data: { nodes: {}, edges: [], backdrop: [] }, unique: [],
+    collisionLines: { all() { throw new Error("unexpected whole-map collision build"); } },
+  });
+  assert.doesNotThrow(() => view.spatialIndexes());
+});
+
+test("map overlay roads update for closure and traffic changes without rescanning unchanged snapshots", () => {
+  const first = { id: "ab", way: 1, a: "a", b: "b" };
+  const second = { id: "bc", way: 2, a: "b", b: "c" };
+  const third = { id: "cd", way: 2, a: "c", b: "d" };
+  const view = Object.assign(Object.create(MapView.prototype), { unique: [first, second, third] });
+  const state = { closed: ["2:c:d"], traffic: { 1: 0.5 } };
+  const initial = view.activeRoadOverlays(state);
+  assert.deepEqual(initial, [first, third]);
+  assert.equal(view.activeRoadOverlays({ closed: [...state.closed], traffic: { ...state.traffic } }), initial);
+  state.closed.push(2);
+  assert.deepEqual(view.activeRoadOverlays(state), [first, second, third]);
+  state.traffic[1] = 0;
+  assert.deepEqual(view.activeRoadOverlays(state), [second, third]);
+  view.unique = [first, third];
+  assert.deepEqual(view.activeRoadOverlays(state), [third]);
+});
+
+test("streamed boundaries build and dispose only resident chunks", () => {
+  const data = { nodes: { a: [-100, 0], b: [600, 0] },
+    edges: [{ id: "road", way: 1, a: "a", b: "b", kind: "residential" }],
+    bounds: [-200, -200, 700, 200], driving: { widths: { residential: 10 }, taxi_length: 5.4 } };
+  const collisionLines = staticCollisionLines(data);
+  collisionLines.all = () => { throw new Error("whole-map boundaries must not be built"); };
+  const outline = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+  const stream = { manifest: { size: 256 }, cache: new Map([["0:0", {}], ["1:0", {}]]) };
+  const requests = [];
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data, nodes: data.nodes, elevation: null, stream, boundaryOutline: outline,
+    groundMap: { collisionLines }, boundaryWorker: { postMessage(request) { requests.push(request); } },
+  });
+  const complete = () => {
+    const request = requests.shift(), x = Number(request.key.split(":")[0]);
+    const geometry = view.boundaryGeometry(collisionLines.inBounds([x * 256, 0, (x + 1) * 256, 256]));
+    view.receiveBoundaryChunk({ ...request, positions: geometry.getAttribute("position").array,
+      coverage: geometry.getAttribute("boundaryCoord").array });
+    geometry.dispose();
+  };
+  view.updateBoundaries();
+  complete();
+  complete();
+  assert.equal(outline.children.length, 2);
+  const first = view.boundaryChunks.get("0:0");
+  assert.ok(first.geometry.getAttribute("position").count > 0);
+  let disposed = false;
+  first.geometry.addEventListener("dispose", () => { disposed = true; });
+  stream.cache.delete("0:0");
+  stream.cache.set("2:0", {});
+  view.updateBoundaries();
+  complete();
+  assert.equal(disposed, true);
+  assert.equal(first.parent, null);
+  assert.equal(view.boundaryChunks.size, 2);
+  assert.ok(view.boundaryChunks.has("2:0"));
+  stream.cache.set("3:0", {});
+  view.updateBoundaries();
+  stream.cache.delete("3:0");
+  complete();
+  assert.equal(view.boundaryChunks.has("3:0"), false);
+  for (const tile of outline.children) tile.geometry.dispose();
+  outline.geometry.dispose();
+  outline.material.dispose();
+});
 
 test("adaptive graphics recover after sustained smooth frames without exceeding the preset", () => {
   const view = Object.assign(Object.create(Map3DView.prototype), {
@@ -78,15 +287,17 @@ test("roadside rails require continuous support at their own road height", () =>
   const main = { id: "main", a: "a", b: "b", way: 1, kind: "primary", width: 6 };
   const neighbour = { id: "neighbour", a: "c", b: "d", way: 2, kind: "primary", width: 6 };
   const nodes = { a: [0, 0], b: [30, 0], c: [0, 6.2], d: [30, 6.2], e: [12.5, 6.2], f: [17.5, 6.2] };
-  const render = (edges, neighbourHeight = 5) => {
+  const render = (edges, neighbourHeight = 5, streamed = false) => {
     const elevation = { node_heights: { a: 5, b: 5, c: neighbourHeight, d: neighbourHeight,
       e: neighbourHeight, f: neighbourHeight }, pilot: { triangles: [] } };
     const data = { bounds: [-5, -5, 35, 15], nodes, edges, elevation,
       driving: { widths: {}, taxi_length: 5.4, taxi_width: 2.6, taxi_radius: 3 } }, rails = [];
+    const collisionLines = staticCollisionLines(data);
+    if (streamed) collisionLines.all = () => { throw new Error("whole-map boundaries must not be built"); };
     const view = Object.assign(Object.create(Map3DView.prototype), {
-      nodes, data, elevation, groundMap: { unique: edges, collisionLines: staticCollisionLines(data),
+      nodes, data, elevation, groundMap: { unique: edges, collisionLines,
         roadIndex: new SpatialGrid(edges, edge => pointBounds([nodes[edge.a], nodes[edge.b]], 24)) },
-      camera: { x: 0, y: 0 }, stream: null, resources: [], structures: [],
+      camera: { x: 0, y: 0 }, stream: streamed ? {} : null, resources: [], structures: [],
       scene: new THREE.Scene(), sceneSize: new THREE.Vector2(256, 256), asphaltTexture: null,
       *curbMarkings() { return []; },
       addRoadTile(tile) { rails.push(...(tile.railing ?? [])); },
@@ -100,6 +311,8 @@ test("roadside rails require continuous support at their own road height", () =>
   assert.equal(render([main]).length, 0, "no rail hangs outside an isolated road deck");
   const supported = render([main, neighbour]);
   assert(supported.length > 0, "rails with a matching-height road surface remain");
+  assert.deepEqual(render([main, neighbour], 5, true), supported,
+    "streamed road construction preserves the same rails without global boundaries");
   assert(supported.filter((_, i) => i % 3 === 2).every(z => z >= 2.3 && z <= 3.9),
     "outer rails without a supporting surface are removed");
   assert.equal(render([main, neighbour], 0).length, 0, "a road on a lower level cannot support the rail");
@@ -409,6 +622,60 @@ test("yellow roadside stripes do not wrap around road ends or onto a connecting 
       `yellow stripe crosses a road end at x=${positions[i]}`);
 });
 
+test("yellow bands remain connected across curb construction tiles", () => {
+  const data = { bounds: [-160, -40, 160, 40], nodes: { a: [-150, 0], b: [150, 0], c: [0, -30], d: [0, 30] },
+    driving: { widths: {} }, edges: [
+      { id: "road", way: 1, a: "a", b: "b", width: 10, kind: "residential" },
+      { id: "cross", way: 2, a: "c", b: "d", width: 6, kind: "residential" },
+    ] };
+  const positions = curbPositions(data);
+  assert(positions.every(Number.isFinite));
+  assertClosedBands(positions, data);
+  for (const x of [-128, 128]) {
+    assert(positions.some((value, i) => i % 3 === 0 && Math.abs(value - x) < .000001),
+      `stripes cross tile seam ${x}`);
+  }
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data, nodes: data.nodes, groundMap: { unique: data.edges },
+  });
+  const task = view.curbMarkings(true), tiles = [];
+  let step;
+  do {
+    step = task.next();
+    if (!step.done && step.value) tiles.push(step.value);
+  } while (!step.done);
+  assert(tiles.length > 1);
+  assert.deepEqual(tiles.flatMap(tile => Array.from(tile)), Array.from(new Float32Array(positions)));
+});
+
+test("curb construction handles a Kowloon junction with near-coincident capsule intersections", () => {
+  const data = { bounds: [6100, 745, 6140, 770],
+    nodes: { a: [6120.51, 755.77], b: [6119.45, 757.98], c: [6118.98, 760.55], d: [6126.67, 757.63] },
+    driving: { widths: {} }, edges: [
+      { id: "a", way: 1, a: "a", b: "b", width: 3.2, kind: "service" },
+      { id: "b", way: 1, a: "b", b: "c", width: 3.2, kind: "service" },
+      { id: "c", way: 2, a: "d", b: "c", width: 3.2, kind: "service" },
+    ] };
+  const positions = curbPositions(data);
+  assert(positions.length > 0);
+  assert(positions.every(Number.isFinite));
+  assertClosedBands(positions, data);
+});
+
+test("curb batches reuse transferred positions and one yellow material", () => {
+  const view = Object.assign(Object.create(Map3DView.prototype), { scene: new THREE.Scene(), resources: [] });
+  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  view.addRoadTile({ yellow: positions });
+  view.addRoadTile({ yellow: positions.slice() });
+  const [first, second] = view.scene.children;
+  assert.equal(first.geometry.getAttribute("position").array, positions);
+  assert.equal(first.material, second.material);
+  assert.deepEqual(first.userData.streetRanges.yellow, [0, 3]);
+  assert.equal(first.material.color.getHexString(), new THREE.Color("#d3ac56").getHexString());
+  for (const mesh of view.scene.children) mesh.geometry.dispose();
+  first.material.dispose();
+});
+
 test("yellow bands are continuous away from ends across the packaged ground-road map", () => {
   const data = JSON.parse(readFileSync(new URL("../data/district.json", import.meta.url)));
   data.driving = { widths: { primary: 9, secondary: 9, residential: 6 } };
@@ -491,6 +758,183 @@ test("stream loads only nearby chunks with at most two simultaneous requests", a
   assert(!requests.includes("100:100"));
   assert.equal(data.backdrop.length, 3);
   stream.dispose();
+});
+
+test("camera chunk priorities exclude offscreen tiles and download visible tiles first", async () => {
+  const data = fixture(["0:0", "1:0", "2:0", "3:0"]), requests = [], releases = [];
+  const stream = new VisualStream(data, { fetcher: url => new Promise(resolve => {
+    const key = `${url.split("/").at(-2)}:0`;
+    requests.push(key); releases.push(() => resolve(response(key)));
+  }) });
+  stream.interest("player", {
+    bounds: [0, 0, 1023, 255],
+    priority: bounds => bounds[0] === 256 ? 0 : bounds[0] === 512 ? 1 : Infinity,
+  }, 0);
+  assert.deepEqual(requests, ["1:0", "2:0"]);
+  assert.deepEqual([...stream.desired], ["1:0", "2:0"]);
+  while (releases.length) { releases.shift()(); await tick(); }
+  stream.dispose();
+});
+
+test("3D loading follows the fog-limited camera with a nearby reversing buffer", () => {
+  const keys = [];
+  for (let x = -5; x <= 5; x++) for (let y = -5; y <= 5; y++) keys.push(`${x}:${y}`);
+  const stream = new VisualStream(fixture(keys), { fetcher: (url, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+  }) });
+  const lens = new THREE.PerspectiveCamera(48, 1.8, .3, 5000);
+  lens.position.set(-60, 40, 0); lens.lookAt(60, 0, 0);
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    lens, scene: { fog: { far: 210 } }, stream,
+    updateBoundaries() {}, updateTransport() {},
+  });
+  try {
+    view.updateVisualInterest({ x: 0, y: 0, speed: 160 / 3.6, heading: 0 }, 0);
+    assert(stream.desired.has("0:0"), "taxi and foreground must stay loaded");
+    assert(stream.desired.has("-1:0"), "nearby coverage must remain behind the taxi");
+    assert(!stream.desired.has("2:0"), "a chunk beginning 512 m ahead must not be requested");
+    assert(!stream.desired.has("-2:0"), "distant rear chunks must not be requested");
+    assert(stream.desired.size <= 12, "wide 3D viewport must stay below the previous 16–25 chunk footprint");
+    assert(Number.isFinite(view.visualRegion.priority([120, -10, 130, 10])));
+    assert(!Number.isFinite(view.visualRegion.priority([500, -10, 510, 10])));
+    lens.lookAt(-180, 0, 0);
+    view.updateVisualInterest({ x: 0, y: 0, speed: -4, heading: 0 }, 300);
+    assert(stream.desired.has("-2:0"), "turning the camera must request its new visible area");
+    assert(!stream.desired.has("1:0"), "old forward-only area must stop receiving work");
+  } finally {
+    stream.dispose();
+  }
+});
+
+test("camera loading keeps visible corners on narrow, wide and elevated views", () => {
+  for (const [aspect, height] of [[.5, 40], [1.8, 40], [2.5, 40], [1.8, 300]]) {
+    const lens = new THREE.PerspectiveCamera(48, aspect, .3, 5000);
+    lens.position.set(-60, height, 0); lens.lookAt(60, height - 40, 0);
+    lens.setViewOffset(1000, 700, 0, 100, 1000, 700); lens.updateMatrixWorld();
+    const view = Object.assign(Object.create(Map3DView.prototype), {
+      lens, scene: { fog: { far: 210 } }, stream: { interest() {} },
+      updateBoundaries() {}, updateTransport() {},
+    });
+    view.updateVisualInterest({ x: 0, y: 0, heading: 0, speed: 160 / 3.6 }, 0);
+    for (const x of [-.95, 0, .95]) for (const y of [-.95, 0, .95]) {
+      const point = new THREE.Vector3(x, y, -1).unproject(lens).sub(lens.position)
+        .normalize().multiplyScalar(190).add(lens.position);
+      assert(Number.isFinite(view.visualRegion.priority([point.x, point.z, point.x, point.z])),
+        `visible corner excluded at aspect ${aspect}, height ${height}, corner ${x},${y}`);
+    }
+  }
+});
+
+test("3D boundaries do not build distant cached chunks outside current interest", () => {
+  const requests = [];
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    stream: { cache: new Map([["0:0", {}], ["4:0", {}]]), desired: new Set(["0:0"]) },
+    boundaryChunks: new Map(), boundaryOutline: new THREE.Group(),
+    boundaryWorker: { postMessage(message) { requests.push(message); } },
+  });
+  view.updateBoundaries();
+  const first = requests[0];
+  view.receiveBoundaryChunk({ ...first, positions: new Float32Array(), coverage: new Float32Array() });
+  assert.equal(requests.length, 1, "cached offscreen roads must not construct outlines");
+  let disposed = false;
+  view.boundaryChunks.get("0:0").geometry.addEventListener("dispose", () => { disposed = true; });
+  view.stream.desired = new Set();
+  view.updateBoundaries();
+  assert(disposed, "inactive boundary geometry must be disposed even while decoded data stays cached");
+});
+
+test("camera changes keep an unfinished city group when its geometry is still needed", () => {
+  const shape = { id: 1, kind: "building", points: [[0, 0], [10, 0], [10, 10]] };
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    cityGroups: new Map(), cityQueue: [], buildings: [], scene: new THREE.Scene(),
+    cityTask: { key: "0:0", shapes: [shape], signature: "1||",
+      generator: { return() { throw new Error("still-needed geometry must not restart"); } } },
+  });
+  for (const ignored of view.prepareStreamedCity([shape], 0, 0, new Map())) {}
+  assert.equal(view.cityQueue.length, 0, "the in-progress group must not be queued twice");
+  assert(view.cityTask);
+});
+
+test("city updates resume useful work and build visible groups before nearby rear groups", () => {
+  const building = (id, x) => ({ id, kind: "building", points: [[x, 0], [x + 10, 0], [x + 10, 10]] });
+  const front = building(1, 120), rear = building(2, -80), distant = building(3, 500);
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: { backdrop: [rear, distant, front] }, camera: { x: 0, y: 0 },
+    cityGroups: new Map(), cityQueue: [], buildings: [], scene: new THREE.Scene(),
+    visualRegion: { priority: ([left]) => left > 258 ? Infinity : left < 0 ? 2000 : 0 },
+  });
+  for (const ignored of view.prepareStreamedCity(view.data.backdrop, 0, 0, new Map())) {}
+  assert.deepEqual(view.cityQueue.map(group => group.shapes[0].id), [1, 2]);
+  view.visualRegion = null;
+  view.stream = { revision: 1 };
+  view.cityOverlapRevision = 1; view.cityLayerOverlaps = new Map();
+  let steps = 0;
+  const task = { key: "2:0", shapes: [front], signature: "1||", generator: {
+    next() { steps++; return { done: false }; },
+    return() { throw new Error("camera updates must not cancel unchanged in-progress geometry"); },
+  } };
+  view.cityTask = task;
+  view.updateStreamedCity();
+  assert(steps > 0);
+  assert.equal(view.cityTask, task);
+});
+
+test("transport construction follows camera visibility without rebuilding for distant arrivals", () => {
+  const front = { id: "front", point: [100, 0] }, distant = { id: "distant", point: [500, 0] };
+  const builds = [];
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: { transport: [front, distant] },
+    visualRegion: { priority: ([left]) => left < 200 ? 0 : Infinity },
+    buildTransport(features) { builds.push(features); this.transportFeatures = features; },
+  });
+  view.updateTransport();
+  assert.deepEqual(builds, [[front]]);
+  view.data.transport = [front, distant, { id: "another", point: [600, 0] }];
+  view.updateTransport();
+  assert.equal(builds.length, 1);
+  view.visualRegion.priority = ([left]) => left > 400 && left < 550 ? 0 : Infinity;
+  view.updateTransport();
+  assert.deepEqual(builds[1], [distant]);
+});
+
+test("city workers process camera-local shapes and reject results from an old camera region", () => {
+  const front = { id: 1, kind: "building", points: [[100, 0], [110, 0], [110, 10]] };
+  const distant = { id: 2, kind: "building", points: [[500, 0], [510, 0], [510, 10]] };
+  const messages = [], data = { backdrop: [front, distant] };
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data, stream: { revision: 1 }, cityWorker: { postMessage(message) { messages.push(message); } },
+    groundMap: { spatialIndexes() { this.shapeIndex = new SpatialGrid(data.backdrop, shape => pointBounds(shape.points)); } },
+    visualRegion: { key: "front", bounds: [0, -10, 200, 20], priority: () => 0 },
+  });
+  view.updateStreamedCity();
+  assert.deepEqual(messages[0].backdrop, [front]);
+  view.visualRegion = { key: "other", bounds: [450, -10, 550, 20], priority: () => 0 };
+  view.receiveCityOverlaps({ revision: "1:front", overlaps: [[1, []]] });
+  assert.equal(view.cityLayerOverlaps, undefined);
+  view.updateStreamedCity();
+  assert.equal(messages[1].revision, "1:other");
+  assert.deepEqual(messages[1].backdrop, [distant]);
+});
+
+test("large source-building geometry yields before appending the whole model", () => {
+  const positions = [], indices = [];
+  for (let i = 0; i < 2048; i++) {
+    positions.push(i, 0, 0, i, 1, 0, i + .5, 0, 0);
+    indices.push(i * 3, i * 3 + 1, i * 3 + 2);
+  }
+  const shape = { id: 1, kind: "building", points: [[0, 0], [2048, 0], [2048, 1]],
+    building: { height: 10, base: 0, model: { positions, indices } } };
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: {}, scene: new THREE.Scene(), groundMap: { spatialIndexes() {}, roadIndex: { query: () => [] } },
+  });
+  const task = view.cityGeometry([shape], new Map());
+  let yields = 0;
+  try {
+    while (!task.next().done) { if (++yields >= 4) break; }
+    assert(yields >= 4, "a large model must be processed in several bounded slices");
+  } finally {
+    task.return();
+  }
 });
 
 test("resident chunks are bounded and revisiting cached regions avoids downloads", async () => {
@@ -821,6 +1265,212 @@ test("elevated buildings and parks leave clearance below their surfaces", () => 
   for (const material of [view.cityMaterial, view.landmarkMaterial, view.advertMaterial, view.parkMaterial]) material.dispose();
 });
 
+test("open tunnel portals remain visible above the interpolated terrain", () => {
+  const edge = { id: "portal", a: "a", b: "b", kind: "service", layer: "-1", tunnel: "yes", width: 4 };
+  const elevation = { node_heights: { a: 40, b: 39 }, road_profiles: {}, road_junctions: {},
+    tunnel_open_ranges: { portal: [[0, .8]] },
+    terrain: { origin: [-20, -20], spacing: 10, width: 6, height: 5, values: Array(30).fill(53) } };
+  const nodes = { a: [0, 0], b: [10, 0] }, data = { nodes, elevation, driving: { widths: {} } };
+  const geometry = new THREE.PlaneGeometry(50, 40, 5, 4);
+  geometry.rotateX(-Math.PI / 2);
+  const ground = { geometry, position: new THREE.Vector3(5, 0, 0) };
+  const view = Object.assign(Object.create(Map3DView.prototype), { data, nodes, elevation, ground });
+  const positions = geometry.getAttribute("position");
+  for (let i = 0; i < positions.count; i++) {
+    const x = positions.getX(i) + ground.position.x, y = positions.getZ(i) + ground.position.z;
+    positions.setY(i, view.groundSurfaceHeight(x, y, [edge]));
+  }
+  for (const x of [0, 2, 4, 6, 8]) {
+    assert(view.renderedGroundHeight(x, 0) < surfacePose(view, edge, { x, y: 0 }, 0).height,
+      `portal road is buried at ${x} m`);
+  }
+  assert.equal(view.groundSurfaceHeight(30, 20, [edge]), 53);
+  delete elevation.tunnel_open_ranges.portal;
+  assert.equal(view.groundSurfaceHeight(5, 0, [edge]), 53);
+  geometry.dispose();
+});
+
+test("map-edge gates use mapped road ends and stay visible when closures change", () => {
+  const nodes = { a: [0, 0], b: [20, 0], c: [40, 0] };
+  const edges = [{ id: "inside", a: "a", b: "b", way: 1, width: 8 },
+    { id: "closed", a: "b", b: "c", way: 2, width: 8 }];
+  const data = { nodes, edges, driving: { widths: {} }, boundary_ends: [{ edge: "inside", node: "a" }] };
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data, nodes, edges: new Map(edges.map(edge => [edge.id, edge])),
+    groundMap: Object.assign(Object.create(MapView.prototype), { unique: edges }),
+    scene: new THREE.Scene(), overlays: new THREE.Group(),
+  });
+  const state = { closed: ["2:b:c"], traffic: {}, route: null, phase: "available" };
+  view.updateOverlays(state, null, null);
+  const boundary = view.overlayLayers.get("map-boundary"), closed = view.overlayLayers.get("closed");
+  assert(boundary && closed);
+  assert.equal(boundary.mesh.parent, view.scene);
+  assert.equal(closed.mesh.parent, view.scene);
+  assert.equal(boundary.mesh.material.depthTest, true);
+  assert.equal(closed.mesh.material.depthTest, true);
+  const position = boundary.mesh.geometry.getAttribute("position");
+  assert(Array.from({ length: position.count }, (_, i) => position.getX(i)).every(x => x === 0));
+  view.updateOverlays({ ...state, closed: [] }, null, null);
+  assert.equal(view.overlayLayers.get("map-boundary"), boundary);
+  assert(!view.overlayLayers.has("closed"));
+  boundary.mesh.geometry.dispose();
+  boundary.mesh.material.dispose();
+});
+
+test("3D route and exit changes reuse closed and traffic road selections", () => {
+  const unique = [
+    { id: "closed", way: 1, a: "a", b: "b" },
+    { id: "busy", way: 2, a: "b", b: "c" },
+    { id: "free", way: 3, a: "c", b: "d" },
+  ];
+  const edges = new Map([...unique, { ...unique[0], id: "reverse", a: "b", b: "a" }]
+    .map(edge => [edge.id, edge]));
+  let scans = 0;
+  edges.values = function () { scans++; return Map.prototype.values.call(this); };
+  unique.filter = function (predicate) { scans++; return Array.prototype.filter.call(this, predicate); };
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    data: {}, edges, groundMap: Object.assign(Object.create(MapView.prototype), { unique }),
+    scene: new THREE.Scene(), overlays: new THREE.Group(),
+    closureGeometry: () => new THREE.BufferGeometry(),
+    trafficGeometry: () => new THREE.BufferGeometry(),
+    ribbonGeometry: () => new THREE.BufferGeometry(),
+    trafficMaterial: () => new THREE.MeshBasicMaterial(),
+  });
+  const state = { closed: [1], traffic: { 1: .5, 2: .5 }, route: ["busy", "free"], phase: "pickup" };
+  try {
+    view.updateOverlays(state, null, null);
+    const initialScans = scans;
+    assert(initialScans > 0);
+    assert.deepEqual(view.overlayLayers.get("closed").ids, ["closed"]);
+    assert.deepEqual(view.overlayLayers.get("traffic").ids, ["busy"]);
+    view.updateOverlays({ ...state, route: ["free"], phase: "dropoff", selected_exit: "free" },
+      { exits: [{ edge: unique[2], path: { edges: [unique[2]] } }] }, null);
+    assert.equal(scans, initialScans, "route/exit changes must not scan the full road collection");
+    assert.deepEqual(view.overlayLayers.get("selected").ids, ["free"]);
+    view.updateOverlays({ ...state, closed: ["2:b:c"], traffic: { 2: .5, 3: .5 } }, null, null);
+    assert.deepEqual(view.overlayLayers.get("closed").ids, ["busy"]);
+    assert.deepEqual(view.overlayLayers.get("traffic").ids, ["free"]);
+  } finally {
+    for (const { mesh } of view.overlayLayers.values()) {
+      mesh.geometry.dispose(); mesh.material.dispose();
+    }
+  }
+});
+
+function detailFixture() {
+  const messages = [], uploads = [];
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    elevation: {}, detailSize: 256, detailScale: 14, stream: { revision: 1 },
+    data: { backdrop: [] }, terrainDetailEnabled: { value: 1 },
+    groundDetail: { position: new THREE.Vector3(), material: {} },
+    detailMap: { backdropBounds: [-128, -128, 128, 128],
+      spatialIndexes() { this.shapeIndex = new SpatialGrid(view.data.backdrop, shape => pointBounds(shape.points)); } },
+    detailWorker: { postMessage(message) { messages.push(message); } },
+    uploadGroundDetail() { uploads.push(this.detailUpload); },
+  });
+  return { view, messages, uploads };
+}
+
+test("terrain detail predicts high-speed and reverse travel without increasing resolution", () => {
+  for (const [speed, slip, expected] of [[44.44, 0, [64, 0]], [-44.44, 0, [-64, 0]],
+    [44.44, Math.PI / 2, [0, 64]]]) {
+    const { view, messages } = detailFixture();
+    view.updateGroundDetail({ x: 0, y: 0, heading: 0, speed, slip });
+    assert.deepEqual(messages.map(({ x, y }) => [x, y]), [expected]);
+    assert.equal(view.detailSize * view.detailScale, 3584);
+  }
+});
+
+test("terrain upload survives distant chunk revisions but rejects obsolete local detail", () => {
+  const { view, messages, uploads } = detailFixture();
+  const shape = { id: 1, points: [[0, 0], [10, 0], [10, 10]] };
+  view.data.backdrop = [shape];
+  const upload = { x: 0, y: 0, revision: 1, checkedRevision: 1, shapes: [shape] };
+  view.detailUpload = upload;
+  view.stream.revision = 2;
+  view.data.backdrop = [shape, { id: 2, points: [[1000, 1000], [1010, 1010]] }];
+  view.updateGroundDetail({ x: 0, y: 0, heading: 0, speed: 0 });
+  assert.deepEqual(uploads, [upload], "unrelated chunk arrivals must not restart the upload");
+  view.data.backdrop = [{ ...shape, kind: "park" }, view.data.backdrop[1]];
+  view.stream.revision++;
+  view.updateGroundDetail({ x: 0, y: 0, heading: 0, speed: 0 });
+  assert.equal(view.detailUpload, null);
+  assert.equal(uploads.length, 1, "changed local features must not upload stale pixels");
+  assert.equal(messages.length, 1);
+});
+
+test("terrain discards outrun tiles and keeps useful ready tiles across distant revisions", () => {
+  const { view, messages, uploads } = detailFixture();
+  view.detailUpload = { x: -256, y: 0, checkedRevision: 1, shapes: [] };
+  view.updateGroundDetail({ x: 0, y: 0, speed: 44.44, heading: 0 });
+  assert.equal(uploads.length, 0);
+  assert.deepEqual(messages.map(({ x, y }) => [x, y]), [[64, 0]]);
+  view.detailPending = false;
+  view.pendingDetail = null;
+  view.readyDetail = { x: 64, y: 0, revision: 1, checkedRevision: 1, shapes: [],
+    image: { width: 3584, height: 3584, data: new Uint8Array() }, mipmaps: [] };
+  view.stream.revision = 3;
+  view.updateGroundDetail({ x: 0, y: 0, speed: 44.44, heading: 0 });
+  assert.equal(uploads.length, 1, "a locally unchanged ready tile remains usable");
+});
+
+test("160 km/h terrain crossings stay covered at 30 FPS with bounded complete mip uploads", () => {
+  const { view, messages } = detailFixture();
+  const pixels = new Uint8Array(3584 * 3584 * 4), levels = [];
+  for (let size = 3584; ; size = Math.max(1, size >> 1)) {
+    levels.push({ width: size, height: size, data: pixels.subarray(0, size * size * 4) });
+    if (size === 1) break;
+  }
+  let copies = 0, completed = 0, replyAt = Infinity;
+  const uploaded = new Map();
+  view.detailUploadSource = {};
+  view.detailSpareTexture = { generateMipmaps: false, flipY: true, unpackAlignment: 4 };
+  view.groundDetail.material.map = {};
+  view.terrainDetailTexture = { value: null };
+  view.terrainDetailBounds = new THREE.Vector4();
+  view.installedDetail = view.detailTile(0, 0);
+  const gl = {
+    getParameter() { throw new Error("Terrain uploads must not synchronously query WebGL state"); },
+    pixelStorei() {},
+    texSubImage2D(target, level, x, y, width, height, format, type, data) {
+      assert(data.byteLength <= 2 * 1024 * 1024, "upload must preserve its byte budget");
+      assert.equal(width, levels[level].width);
+      assert.equal(y, levels[level].height - (uploaded.get(level) ?? 0) - height);
+      uploaded.set(level, (uploaded.get(level) ?? 0) + height);
+      copies++;
+    },
+  };
+  view.renderer = {
+    copyTextureToTexture() { gl.getParameter(); },
+    getContext: () => gl, properties: { get: () => ({ __webglTexture: {} }) },
+    state: { bindTexture() {}, unbindTexture() {} },
+  };
+  view.uploadGroundDetail = function () {
+    Map3DView.prototype.uploadGroundDetail.call(this);
+    if (!this.detailUpload) {
+      assert.deepEqual([...uploaded.values()], levels.map(image => image.height),
+        "texture swaps only after all rows of all mip levels are uploaded");
+      uploaded.clear(); completed++;
+    }
+  };
+  for (let frame = 0; frame < 360; frame++) {
+    const now = frame / 30;
+    if (now >= replyAt) {
+      view.readyDetail = { ...view.pendingDetail, revision: view.stream.revision,
+        image: levels[0], mipmaps: levels.slice(1), buffers: [] };
+      view.detailPending = false; view.pendingDetail = null; replyAt = Infinity;
+    }
+    const requests = messages.length;
+    const car = { x: now * 160 / 3.6, y: 0, speed: 160 / 3.6, heading: 0 };
+    view.updateGroundDetail(car);
+    if (messages.length > requests) replyAt = now + .15;
+    assert(Math.abs(car.x - view.groundDetail.position.x) <= 112,
+      `installed detail must cover the taxi before it crosses the border at ${now.toFixed(2)} s`);
+  }
+  assert(completed >= 4, "several real texture replacements must finish during sustained travel");
+  assert(copies > 100);
+});
+
 test("Olympian Park's raised slab clears its restored station roads", () => {
   const data = JSON.parse(readFileSync(new URL("../data/district.json", import.meta.url)));
   data.elevation = JSON.parse(readFileSync(new URL("../data/elevation.json", import.meta.url)));
@@ -842,12 +1492,27 @@ test("Olympian Park's raised slab clears its restored station roads", () => {
   const streetHeight = surfacePose(view, street, { x: -699.925, y: -152.995 }, 0).height;
   assert(slab.geometry.boundingBox.min.y - streetHeight < 6.5,
     "park clearance should not be inflated by roof-contaminated terrain");
+  let checkedWays = 0;
   for (const way of [185084381, 185084385, 185084426, 185084428, 185084387, 314017119]) {
-    const edge = data.edges.find(candidate => candidate.way === way);
-    const a = data.nodes[edge.a], b = data.nodes[edge.b];
-    const height = surfacePose(view, edge, { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 }, 0).height;
-    assert(slab.geometry.boundingBox.min.y - height >= 5.19, `way ${way}`);
+    let samples = 0;
+    for (const edge of data.edges.filter(candidate => candidate.way === way)) {
+      const a = data.nodes[edge.a], b = data.nodes[edge.b];
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const radius = roadWidth(data.driving, edge) / 2;
+      for (let i = 0; i <= 20; i++) for (let side = -2; side <= 2; side++) {
+        const x = a[0] + (b[0] - a[0]) * i / 20 - (b[1] - a[1]) / length * radius * side / 2;
+        const y = a[1] + (b[1] - a[1]) * i / 20 + (b[0] - a[0]) / length * radius * side / 2;
+        const square = [[x - .001, y - .001], [x + .001, y - .001],
+          [x + .001, y + .001], [x - .001, y + .001], [x - .001, y - .001]];
+        if (!polygonClipping.intersection([park.points], [square]).length) continue;
+        samples++;
+        const height = surfacePose(view, edge, { x, y }, 0).height;
+        assert(slab.geometry.boundingBox.min.y - height >= 5.19, `way ${way}`);
+      }
+    }
+    if (samples) checkedWays++;
   }
+  assert(checkedWays >= 3, "expected station roads beneath the park");
   for (const mesh of next.value) mesh.geometry.dispose();
   view.parkMaterial.dispose();
   view.roofPostMaterial.dispose();
@@ -1055,12 +1720,20 @@ test("ground-level building passages do not acquire a tunnel shell", () => {
   const ranges = view.tiles.flatMap(tile => tile.roadRanges?.shell ?? []);
   assert(ranges.some(range => range.edge.id === "tunnel"));
   assert(!ranges.some(range => range.edge.id === "passage"));
+  view.data.clearance_closed_segments = ["2:c:d"];
+  view.tiles = [];
+  const closedTask = view.roadSurfaceGeometry();
+  while (!closedTask.next().done) {}
+  const rendered = view.tiles.flatMap(tile => Object.values(tile.roadRanges ?? {}).flat());
+  assert(rendered.some(range => range.edge.id === "passage"));
+  assert(!rendered.some(range => range.edge.id === "tunnel"),
+    "clearance-closed tunnels produce neither road surfaces nor shells");
   for (const resource of view.resources) resource.dispose();
   view.asphaltTexture.dispose();
 });
 
 test("tunnel shells stop before crossing road surfaces", () => {
-  const shellHits = streetHeight => {
+  const shellHits = (streetHeight, openings = {}) => {
     const edges = [
       { id: "exit", a: "a", b: "b", kind: "service", layer: "-1", tunnel: "no", width: 4 },
       { id: "street", a: "c", b: "d", kind: "secondary",
@@ -1070,7 +1743,7 @@ test("tunnel shells stop before crossing road surfaces", () => {
     const view = Object.assign(Object.create(Map3DView.prototype), {
       nodes, data: { bounds: [-30, -20, 30, 20], driving: { widths: {} } },
       elevation: { node_heights: { a: -1, b: -1, c: streetHeight, d: streetHeight },
-        road_profiles: {}, road_junctions: {}, pilot: { triangles: [] } },
+        road_profiles: {}, road_junctions: {}, tunnel_open_ranges: openings, pilot: { triangles: [] } },
       groundMap: { unique: edges, collisionLines: { all: () => [] } },
       camera: { x: 0, y: 0 }, stream: null, resources: [], structures: [],
       asphaltTexture: new THREE.Texture(), scene: new THREE.Scene(), sceneSize: new THREE.Vector2(100, 100),
@@ -1080,7 +1753,9 @@ test("tunnel shells stop before crossing road surfaces", () => {
     Object.assign(view.data, { nodes, edges, elevation: view.elevation });
     const task = view.roadSurfaceGeometry();
     while (!task.next().done) {}
-    const positions = view.tiles.flatMap(tile => tile.shell ?? []);
+    const positions = view.tiles.flatMap(tile => (tile.roadRanges?.shell ?? [])
+      .filter(range => range.edge.id === "exit")
+      .flatMap(range => tile.shell.slice(range.start * 3, range.end * 3)));
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
     geometry.computeVertexNormals();
@@ -1098,6 +1773,9 @@ test("tunnel shells stop before crossing road surfaces", () => {
   assert.equal(atStreetLevel.crossing, 0, "the exit shell must not cover the crossing street");
   assert(atStreetLevel.outside > 0, "the shell remains along the tunnel outside the junction");
   assert(shellHits(10).crossing > 0, "grade-separated roads must not suppress the tunnel shell");
+  const opening = shellHits(10, { exit: [[0.35, 0.65]] });
+  assert.equal(opening.crossing, 0, "explicit portal openings cannot have a roof");
+  assert(opening.outside > 0, "the shell remains outside the explicit portal opening");
 });
 
 test("mapped covered roads create an opening in an otherwise solid building", () => {
@@ -1768,6 +2446,43 @@ test("3D road surfaces and tunnel shells blocking the taxi become transparent", 
   }
 });
 
+test("road fading skips distant meshes and clears previously faded surfaces", () => {
+  const edge = { id: "near", a: "a", b: "b", kind: "primary" };
+  const view = Object.assign(Object.create(Map3DView.prototype), {
+    nodes: { a: [-10, 0], b: [0, 0] }, data: { driving: { widths: { primary: 10 } } },
+    elevation: { node_heights: { a: 0, b: 0 } },
+    scene: new THREE.Scene(), sceneSize: new THREE.Vector2(100, 100),
+    lens: new THREE.PerspectiveCamera(), resources: [], structures: [], asphaltTexture: new THREE.Texture(),
+    roadFadeNeighbors: new Map([["a", [edge]], ["b", [edge]]]),
+  });
+  view.scene.fog = new THREE.Fog("#101a21", 65, 210);
+  view.lens.position.set(-10, 10, 0); view.lens.lookAt(0, 0, 0); view.lens.updateMatrixWorld();
+  const roof = x => [x, 5, -3, x + 2, 5, -3, x + 2, 5, 3,
+    x, 5, -3, x + 2, 5, 3, x, 5, 3];
+  view.addRoadTile({ deck: roof(-6), roadRanges: { deck: [{ edge, start: 0, end: 6 }] } });
+  for (let i = 0; i < 100; i++) {
+    view.addRoadTile({ deck: roof(1000 + i * 200),
+      roadRanges: { deck: [{ edge: { ...edge, id: `far-${i}` }, start: 0, end: 6 }] } });
+    view.structures.at(-1).mesh.raycast = () => { throw new Error("Distant road was raycast"); };
+  }
+  const ray = new THREE.Raycaster(new THREE.Vector3(-10, 10, 0),
+    new THREE.Vector3(1, -1, 0).normalize(), 0, Math.sqrt(200));
+  view.updateRoadFades(ray);
+  const near = view.structures[0];
+  assert.equal(near.mesh.geometry.getAttribute("roadFade").getX(0), 2);
+  assert(near.overlay.visible);
+  view.addRoadTile({ deck: roof(-6), roadRanges: { deck: [{ edge, start: 0, end: 6 }] } });
+  view.updateRoadFades(ray);
+  assert.equal(view.structures.at(-1).mesh.geometry.getAttribute("roadFade").getX(0), 2,
+    "progressively arriving road geometry must invalidate the spatial index");
+  view.updateRoadFades(null);
+  assert.equal(near.mesh.geometry.getAttribute("roadFade").getX(0), 0);
+  assert.equal(near.overlay.visible, false);
+  for (const structure of view.structures) structure.mesh.geometry.dispose();
+  for (const resource of view.resources) resource.dispose();
+  view.asphaltTexture.dispose();
+});
+
 test("a garage exit fades as one structure only when it covers the taxi", () => {
   const first = { id: "first", way: 7, a: "a", b: "b", kind: "service", restricted: true, layer: "-1" };
   const second = { ...first, id: "second", a: "b", b: "c" };
@@ -1787,6 +2502,8 @@ test("a garage exit fades as one structure only when it covers the taxi", () => 
   ];
   view.addRoadTile({ shell: [...roof(6.5, 10), ...roof(10, 20)],
     roadRanges: { shell: [{ edge: first, start: 0, end: 6 }, { edge: second, start: 6, end: 12 }] } });
+  view.addRoadTile({ shell: roof(1000, 1010),
+    roadRanges: { shell: [{ edge: { ...second, id: "remote" }, start: 0, end: 6 }] } });
   view.taxi = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshBasicMaterial());
   view.taxi.position.set(5, 0, 0);
   view.scene.add(view.taxi);
@@ -1798,12 +2515,16 @@ test("a garage exit fades as one structure only when it covers the taxi", () => 
   view.updateRoadFades(view.cameraTaxiRay(new THREE.Vector3(5, 0, 0)));
   assert.deepEqual([fade.getX(0), fade.getX(6)], [2, 2],
     "the whole garage fades even when it covers only part of the taxi");
+  assert.equal(view.structures[1].mesh.geometry.getAttribute("roadFade").getX(0), 2,
+    "the same garage way fades across distant geometry batches");
   view.taxi.position.x = 30;
   view.updateBuildingFadeWindow();
   view.updateRoadFades(view.cameraTaxiRay(new THREE.Vector3(30, 0, 0)));
   assert.deepEqual([fade.getX(0), fade.getX(6)], [0, 0], "the garage exit stays visible when unobstructed");
+  assert.equal(view.structures[1].mesh.geometry.getAttribute("roadFade").getX(0), 0);
   view.taxi.geometry.dispose(); view.taxi.material.dispose();
   structure.mesh.geometry.dispose();
+  view.structures[1].mesh.geometry.dispose();
   for (const resource of view.resources) resource.dispose();
 });
 

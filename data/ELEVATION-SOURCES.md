@@ -1,6 +1,7 @@
 # Offline elevation provenance
 
-Audited 2026-11-02. Coverage remains the existing Mong Kok / Yau Ma Tei district.
+Coverage includes the five Kowloon districts; it does not cover the whole of
+Hong Kong. Full-map tunnel portal visuals remain unverified.
 `elevation.json` records source URLs, hashes, datum, per-building quality, source
 model profile nodes and the pilot's unmodified source-model heights.
 
@@ -31,6 +32,10 @@ model profile nodes and the pilot's unmodified source-model heights.
   estimated, and grades are limited for the arcade simulation. Raw source-model
   ellipsoidal heights remain separately recorded. Do not treat this alignment as
   a verified ellipsoid-to-Hong-Kong-Principal-Datum conversion.
+  `pilot-reference.json` retains the original clipped model, anchor heights and
+  road geometry for offline elevation rebuilds. Changed pilot geometry or
+  incompatible anchors cause a preparation error. A successful pilot refresh
+  also replaces this reference.
 - [3D-BIT00](https://data.gov.hk/en-data/dataset/hk-landsd-openmap-development-hkms-digital-3d-bit00)
   publishes building/infrastructure/terrain models in Max, 3ds, FBX and VRML.
   That bulk package is not downloaded: the bounded public infrastructure tile
@@ -98,7 +103,7 @@ No textures or mesh colliders
 are imported. The 2D map retains the original OSM footprints.
 Government attribution and terms above apply to these derived models too.
 
-The retained package is 532,876 bytes / 19,138 triangles, below both runtime
+The retained package is 531,598 bytes / 19,084 triangles, below both runtime
 limits. The isolated 180-frame route comparison checks p95 frame intervals
 against the proposed 10% budget in desktop and phone-emulated Chromium.
 With the structural-support revision, baseline/reference p95 frame intervals
@@ -154,12 +159,11 @@ Other roof faces sample a neutral texel in the artistic
 facade atlas rather than its dark base strip. Colors are illustrative, not
 official surface materials.
 
-The retained OSM extract contains 24 `leisure=park` features and one mapped
-rooftop garden. Parks are rendered as green areas; the garden's `building=roof`
-geometry currently follows the canopy path, not vegetation rendering.
-The extract has no `natural`-tagged features, and the download query does not
-request individual trees, shrubs or grass/forest landcover. This does not mean
-those features are absent from OSM itself. The official 3D API documents building
+Mapped parks are rendered as green areas; rooftop gardens tagged `building=roof`
+currently follow the canopy path, not vegetation rendering.
+The Kowloon supplement includes some tagged trees, but they are not rendered;
+the original download query does not request individual trees, shrubs or
+grass/forest landcover. The official 3D API documents building
 and infrastructure layers, not a separate vegetation layer, and this importer
 deliberately discards imagery. No trees or planting layouts are inferred from a
 plain roof or residential land-use polygon.
@@ -170,6 +174,9 @@ plain roof or residential land-use polygon.
 The original extract is from 2026-10-26; motorway and trunk roads, including
 their link roads, were supplemented from OSM on 2026-11-11. The supplemental
 timestamp is recorded separately in the source and district packages.
+Kowloon additions come from the Geofabrik Hong Kong extract dated
+2026-12-04; source URL, timestamp and SHA-256 are retained in the packages.
+Existing elements were retained where the snapshots overlap.
 All supported, accessible roads in the largest connected component are
 drivable, including elevated flyovers, driveways, and parking aisles. Missing
 OSM access tags do not establish that a road is legally open to taxis.
@@ -190,7 +197,8 @@ nearby samples outside those areas (within 80 m, expanded if necessary). This es
 capture a raised park instead; it is not a surveyed ground level and can
 underestimate genuine slopes. Shared graph-node
 heights and grade-bounded propagation ensure continuous ramps, including reverse
-edges. A single DTM cannot establish ground under a flyover: reconstructed ground
+edges. Propagation uses a graph-based lower envelope rather than a fixed number
+of passes, so long road chains also converge. A single DTM cannot establish ground under a flyover: reconstructed ground
 and underpass clearances must not be described as measured.
 At map load, the shared-node heights are converted into monotone cubic Hermite
 profiles. Two-neighbor continuations within a 60-degree bend use weighted
@@ -198,17 +206,32 @@ harmonic-mean endpoint grades; extrema, sharp bends and multi-road junctions
 use zero grade. Reverse edges use the same physical profile. No smoothing
 crosses disconnected graph nodes, even at coincident map coordinates.
 At map load, independent tunnel and surface footprints are checked using their
-estimated widths. Where they overlap, the tunnel floor is lowered to at least
-6.05 m below a conservative bound on the surface road: 5 m for the estimated
-tunnel interior, 1 m cover, and 5 cm for mesh interpolation. The bound includes
-connected junction owners and may lower a tunnel more than strictly necessary.
+estimated widths. A spatial index limits those checks to nearby road footprints;
+the same clearance constraints are then applied. Where they overlap, the tunnel
+floor is lowered to at least 6.05 m below a conservative bound on the surface road: 5 m for the estimated
+tunnel interior, 1 m cover, and 5 cm for mesh interpolation. The local bound
+covers the overlap footprint, connected junction owners and endpoint tangents
+that may be zeroed during fitting; it may still be more conservative than necessary.
 Connected portal approach segments on the same ground way are exempt when they
 start within 25 m of the portal along the connected network; building passages
-are not deep tunnels.
+are not deep tunnels. If a separate surface branch connected near the portal
+overlaps the portal and its estimated height makes the covered constraint
+impossible, its overlapping portion within 25 m along the tunnel is modeled as
+open air. The 3D shell is omitted over that interval; independent crossings
+retain their clearance constraints. Such openings fail validation if the tunnel
+profile exceeds 12% grade or junction blending overrides a remaining constraint.
+Estimated node heights may be lowered by at most 5 m to fit a portal, without
+changing official pilot anchors; original package heights and pilot geometry
+remain unchanged on disk. Runtime adjustments and closure reasons are recorded
+in `portal_height_adjustments` and `clearance_closed_segments`. If the fit exceeds
+the bound, changes an anchor, fails to converge, or junction blending overrides
+clearance, the affected physical tunnel segment is closed in both directions
+and all remaining tunnel segments are checked again.
 Smooth piecewise ramps aim for a 12% local grade, but may be steeper near fixed
-portal heights. Shared tunnel nodes can be lowered; original package heights and
-the official pilot model geometry remain unchanged on disk. A junction owner
-overriding a corrected tunnel is reported as an unresolved warning.
+portal heights outside the explicit openings.
+The renderer locally lowers estimated terrain around explicit open ranges without
+changing driving surfaces; this is not surveyed excavation. Numerical clearance
+checks do not replace inspecting each new portal in 3D before shipping its data.
 The source preparation's 12% bound applies to average segment grade; the cubic
 profile's local grade can exceed that average. Python exports the profiles to the browser so
 taxi pitch, slope forces, validation and rendered surfaces share the equations.
@@ -239,10 +262,11 @@ Cars use existing swept 2D road-corridor containment on their current surface;
 unconnected crossings never authorize a level switch. Decks support the car by
 surface constraint, not rigid-body simulation. Buildings/pillars are not surveyed
 3D solid colliders. These computed clearances are not surveyed tunnel depths.
-The width audit reports two closely spaced, disconnected carriageway pairs
-whose estimated widths cannot satisfy the normal separation margin without
-falling below the minimum drivable width; they remain explicitly recorded in
-`road-widths.json`, not silently merged.
+The width audit records one closely spaced pair of disconnected service-road
+segments near Wai Chi Lane whose estimated widths cannot satisfy the normal
+separation margin without falling below the minimum drivable width. The pair
+remains in `road-widths.json` and emits a startup warning; both OSM ways are
+closed to gameplay rather than being silently merged.
 
 ## Rollout and validation
 

@@ -68,6 +68,22 @@ class FacilityTests(unittest.TestCase):
         self.assertEqual(selected[0], 7)
         self.assertIsNone(nearest_wall([9.9, 5], [(8, nearby)], [(7, footprint)]))
 
+    def test_spatial_preparation_respects_large_replaced_building(self):
+        source_path, district_path, models_path = Path("source"), Path("district"), Path("models")
+        district = {"version": "test", "bounds": [-100, -100, 200, 200], "backdrop": [
+            {"kind": "building", "points": [[0, 0], [100, 0], [100, 100], [0, 100]]},
+            {"kind": "building", "points": [[-5, 40], [-1, 40], [-1, 60], [-5, 60]]},
+        ]}
+        source = {"elements": [{"type": "node", "id": 1, "lat": 0, "lon": 0,
+                                "tags": {"amenity": "restaurant"}}]}
+        models = {"features": [{"replaces": [0]}]}
+        def read_bytes(path):
+            return json.dumps({source_path: source, district_path: district, models_path: models}[path]).encode()
+        with patch.object(Path, "read_bytes", read_bytes), patch("tools.prepare_facilities.xy", return_value=[1, 50]):
+            package = build(source_path, district_path, models_path)
+        self.assertEqual(package["coverage"]["excluded"]["no_nearby_facade"], 1)
+        self.assertEqual(package["attachments"], [])
+
     def test_offline_package_rebuild_matches_the_checked_in_data(self):
         rebuilt = build(
             DATA / "facility-source.osm.json", DATA / "district.json",
@@ -75,7 +91,7 @@ class FacilityTests(unittest.TestCase):
         )
         packaged = json.loads((DATA / "facilities.json").read_bytes())
         self.assertEqual(rebuilt, packaged)
-        self.assertEqual(packaged["coverage"]["candidates"], 639)
+        self.assertEqual(packaged["coverage"]["candidates"], 3114)
         self.assertEqual(packaged["coverage"]["candidates"],
                          packaged["coverage"]["attached"] + sum(packaged["coverage"]["excluded"].values()))
         self.assertEqual(packaged["coverage"]["excluded"]["overlap"],

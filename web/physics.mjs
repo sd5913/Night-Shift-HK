@@ -1,8 +1,8 @@
-import { surfacePose, slopeSpeedLimit } from "./elevation.mjs?v=tunnel-clearance-1";
+import { surfacePose, slopeSpeedLimit } from "./elevation.mjs?v=gas-forecourts-1";
 import { roadWidth } from "./road-width.mjs";
 import { colliderSegments } from "./straight-lines.mjs";
 import { pointInBay, taxiQueueClear } from "./taxi-bays.mjs";
-import { closureBarriers } from "./road-markings.mjs?v=closure-barriers-1";
+import { closureBarriers, closureToken, segmentKey } from "./road-markings.mjs?v=segment-closures-6";
 
 export function angleDifference(a, b) {
   return Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -34,12 +34,17 @@ export class RoadNetwork {
     this.driving = data.driving;
     this.bounds = data.bounds;
     this.baysByEdge = new Map();
+    this.gasBaysByEdge = new Map();
     this.queueTaxis = [];
-    for (const bay of data.taxi_bays ?? []) for (const id of bay.edges) {
+    for (const bay of [...(data.taxi_bays ?? []), ...(data.gas_bays ?? [])]) for (const id of bay.edges) {
       if (!this.baysByEdge.has(id)) this.baysByEdge.set(id, []);
       this.baysByEdge.get(id).push(bay);
     }
-    this.maxRadius = Math.max(...data.edges.map(edge => this.radius(edge)));
+    for (const bay of data.gas_bays ?? []) for (const id of bay.edges) {
+      if (!this.gasBaysByEdge.has(id)) this.gasBaysByEdge.set(id, []);
+      this.gasBaysByEdge.get(id).push(bay);
+    }
+    this.maxRadius = data.edges.reduce((maximum, edge) => Math.max(maximum, this.radius(edge)), -Infinity);
     this.branchLevels = data.branch_levels;
     this.outgoing = new Map();
     for (const edge of this.edges.values()) {
@@ -70,8 +75,8 @@ export class RoadNetwork {
     this.closureKey = key;
     const seen = new Set();
     const edges = [...this.edges.values()].filter(edge => {
-      const id = `${edge.way}:${[edge.a, edge.b].sort().join(":")}`;
-      if (!closed.has(edge.way) || seen.has(id)) return false;
+      const id = segmentKey(edge);
+      if (closureToken(edge, closed) === null || seen.has(id)) return false;
       seen.add(id);
       return true;
     });
@@ -80,7 +85,7 @@ export class RoadNetwork {
       const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
       const x = a[0] + dx * fraction, y = a[1] + dy * fraction;
       const nx = dx / length, ny = dy / length, half = roadWidth(this.driving, edge) / 2;
-      return { edge, x, y, nx: nx * direction, ny: ny * direction,
+      return { edge, wholeWay: closed.has(edge.way), x, y, nx: nx * direction, ny: ny * direction,
         a: [x - ny * half, y + nx * half], b: [x + ny * half, y - nx * half] };
     });
     return this.closureLines;
@@ -108,7 +113,8 @@ export class RoadNetwork {
       return true;
     };
     for (const barrier of barriers) {
-      if (barrier.edge.way === previous.way) continue;
+      if (segmentKey(barrier.edge) === segmentKey(previous)
+          || (barrier.wholeWay && barrier.edge.way === previous.way)) continue;
       if (Math.hypot(point.x - barrier.x, point.y - barrier.y)
           > roadWidth(this.driving, barrier.edge) / 2 + Math.hypot(halfLength, halfWidth)) continue;
       if (this.elevation && Math.abs(surfacePose(this, previous, point, heading).height
@@ -218,9 +224,11 @@ export class RoadNetwork {
   }
   match(point, heading, previous, selectedExit = null, selectedJunction = null, allowance = 0, closed = null) {
     if (!this.bodyFits(point, heading, previous, 0, allowance)) return null;
-    let best = null;
+    const gasEdges = new Set((this.gasBaysByEdge.get(previous.id) ?? [])
+      .filter(bay => pointInBay(point, bay)).flatMap(bay => bay.edges));
+    let best = null, bestGas = false;
     for (const edge of this.candidates(point, previous, selectedExit, selectedJunction)) {
-      if (closed?.has(edge.way)) continue;
+      if (closureToken(edge, closed) !== null) continue;
       if (selectedJunction != null && edge.a === selectedJunction && edge.id !== selectedExit) continue;
       const projection = project(point, this.nodes[edge.a], this.nodes[edge.b]);
       if (projection.distance > this.radius(edge) + 1e-6
@@ -231,7 +239,12 @@ export class RoadNetwork {
       const score = projection.distance + (1 - Math.cos(heading - this.angle(edge))) * 0.15;
       if (edge.id === previous.id && edge.b === selectedJunction && projection.t < 1
           && Math.cos(heading - this.angle(edge)) > 0.35) return { ...projection, edge, score };
-      if (!best || score < best.score || (score === best.score && edge.id < best.edge.id)) best = { ...projection, edge, score };
+      const gas = gasEdges.has(edge.id);
+      if (!best || (gas && !bestGas) || (gas === bestGas
+          && (score < best.score || (score === best.score && edge.id < best.edge.id)))) {
+        best = { ...projection, edge, score };
+        bestGas = gas;
+      }
     }
     return best;
   }
@@ -252,7 +265,8 @@ export class RoadNetwork {
       if (travel > Math.hypot(desired.x - old.x, desired.y - old.y) + 1e-6) return;
       const steps = Math.max(1, Math.ceil(travel / spacing));
       let current = previous, match = null, cursor = old;
-      let blockedWays = closed.has(previous.way) ? new Set([...closed].filter(way => way !== previous.way)) : closed;
+      const escaping = closureToken(previous, closed);
+      let blockedWays = escaping !== null ? new Set([...closed].filter(token => token !== escaping)) : closed;
       for (let i = 1; i <= steps; i++) {
         const sample = { x: old.x + (point.x - old.x) * i / steps,
           y: old.y + (point.y - old.y) * i / steps };
@@ -265,10 +279,10 @@ export class RoadNetwork {
         match = this.match(sample, heading, current, selectedExit, selectedJunction, tolerance, blockedWays);
         if (!match) {
           const physical = this.match(sample, heading, current, selectedExit, selectedJunction, tolerance);
-          if (physical && closed.has(physical.edge.way)) sawClosed = true;
+          if (physical && closureToken(physical.edge, closed) !== null) sawClosed = true;
           return;
         }
-        if (match.edge.way !== previous.way) blockedWays = closed;
+        if (escaping !== match.edge.way && escaping !== segmentKey(match.edge)) blockedWays = closed;
         current = match.edge;
         cursor = sample;
       }
@@ -281,7 +295,8 @@ export class RoadNetwork {
       // Overlapping exit corridors must not bypass the full-width junction arrival.
       if (approachingSelection && edge.id !== previous.id) continue;
       if (selectedJunction != null && edge.a === selectedJunction && edge.id !== selectedExit) continue;
-      if (closed.has(edge.way) && edge.way !== previous.way) continue;
+      if (closureToken(edge, closed) !== null && segmentKey(edge) !== segmentKey(previous)
+          && !(closed.has(edge.way) && edge.way === previous.way)) continue;
       const p = project(desired, this.nodes[edge.a], this.nodes[edge.b]);
       const relative = heading - this.angle(edge);
       const support = this.driving.taxi_length
@@ -352,7 +367,7 @@ export class RoadNetwork {
     const projection = project(car, this.nodes[edge.a], node);
     if (projection.distance > this.radius(edge) + 1e-6
         || (1 - projection.t) * edge.length > Math.min(60, edge.length * 0.8)) return null;
-    const options = (this.outgoing.get(edge.b) || []).filter(e => e.b !== edge.a && !closed.has(e.way));
+    const options = (this.outgoing.get(edge.b) || []).filter(e => e.b !== edge.a && closureToken(e, closed) === null);
     if (options.length < 2) return null;
     const levels = new Set(options.map(e => JSON.stringify(this.branchLevels[e.id])));
     return { node: edge.b, incoming: edge.id, options, stacked: levels.size > 1 };
@@ -361,11 +376,11 @@ export class RoadNetwork {
     const edges = [], seen = new Set(visited);
     seen.add(edge.a);
     let options = [];
-    while (!closed.has(edge.way)) {
+    while (closureToken(edge, closed) === null) {
       edges.push(edge);
       if (seen.has(edge.b)) break;
       seen.add(edge.b);
-      options = (this.outgoing.get(edge.b) || []).filter(e => e.b !== edge.a && !closed.has(e.way));
+      options = (this.outgoing.get(edge.b) || []).filter(e => e.b !== edge.a && closureToken(e, closed) === null);
       if (options.length !== 1) break;
       edge = options[0];
       options = [];
@@ -374,7 +389,7 @@ export class RoadNetwork {
   }
   preview(car, closed = new Set()) {
     const edge = this.edges.get(car.edge);
-    if (!edge || closed.has(edge.way) || car.speed < 0 || Math.cos(car.heading - this.angle(edge)) <= 0.35) return null;
+    if (!edge || closureToken(edge, closed) !== null || car.speed < 0 || Math.cos(car.heading - this.angle(edge)) <= 0.35) return null;
     const start = project(car, this.nodes[edge.a], this.nodes[edge.b]);
     const path = this.traceRoad(edge, start, closed);
     const visited = new Set(path.edges.flatMap(e => [e.a, e.b]));
@@ -526,14 +541,15 @@ export function stepCar(car, input, dt, {
     && (brakeTime > 0 || beforePedal >= 7) ? Math.min(.2, brakeTime + step) : 0;
   const skidding = lateralSpeed >= .65 || car.brakeTime >= .2 - 1e-9;
   const old = { x: car.x, y: car.y };
+  const collisionDrag = BOUNDARY_DRAG * (1 - .1 * Math.max(0, Math.min(3, durability)));
   const touching = roads?.driving.taxi_length && !roads.bodyFits(car, car.heading, previous, 0.02);
-  if (touching) car.speed *= Math.exp(-BOUNDARY_DRAG * step * (car.speed < 0 ? 2 : 1));
+  if (touching) car.speed *= Math.exp(-collisionDrag * step * (car.speed < 0 ? 2 : 1));
   const travelHeading = car.heading + car.slip;
   const desired = { x: car.x + Math.cos(travelHeading) * car.speed * step,
     y: car.y + Math.sin(travelHeading) * car.speed * step };
   const exit = roads?.edges.get(selectedExit);
   if (exit && previous.b === selectedJunction && exit.a === selectedJunction
-      && car.speed > 0 && !closed.has(exit.way)) {
+      && car.speed > 0 && closureToken(exit, closed) === null) {
     const [x, y] = roads.nodes[selectedJunction];
     const incomingAngle = roads.angle(previous);
     const distance = (x - car.x) * Math.cos(incomingAngle) + (y - car.y) * Math.sin(incomingAngle);
@@ -569,7 +585,6 @@ export function stepCar(car, input, dt, {
   const contact = touching || (roads?.driving.taxi_length
     && !roads.bodyFits(car, car.heading, roads.edges.get(car.edge), 0.02));
   if (roads?.driving.taxi_length && !touching && (contact || constrained.blocked) && !constrained.closed) {
-    const collisionDrag = BOUNDARY_DRAG * (1 - .1 * Math.max(0, Math.min(3, durability)));
     car.speed *= Math.exp(-collisionDrag * step * (car.speed < 0 ? 2 : 1));
   }
   if (constrained.blocked) {

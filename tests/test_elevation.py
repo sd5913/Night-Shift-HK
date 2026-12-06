@@ -7,13 +7,68 @@ from elevation import road_profiles, road_junctions, surface_pose, slope_speed_l
 from game import Game, RuleError, Session
 from roads import DRIVING, Edge, RoadMap, project
 from tools.prepare_elevation import (
-    building_height, building_min_height, reconstruct_ground_beneath_parks, road_layer_offset,
+    apply_pilot_reference, building_height, building_min_height, limit_road_grades,
+    reconstruct_ground_beneath_parks,
+    road_layer_offset,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class ElevationTests(unittest.TestCase):
+    def test_gas_driveway_joins_road_to_forecourt_height(self):
+        roads = RoadMap.__new__(RoadMap)
+        roads.nodes = {"a": (-50, 0), "b": (50, 0)}
+        roads.elevation = {"node_heights": {"a": 2, "b": 2}}
+        edge = Edge(id="ab", a="a", b="b", way=1, length=100, name="", zh="",
+                    kind="residential", oneway=False, layer="0", bridge="no", tunnel="no")
+        bay = {"edges": ["ab"], "start": (0, 0), "point": (0, 25), "heading": math.pi / 2,
+               "radius": 5, "distance": 25, "height": 12,
+               "polygon": [(-6, -2), (-6, 30), (6, 30), (6, -2)]}
+        roads.gas_bays_by_edge = {"ab": [bay]}
+        self.assertEqual(roads.surface(edge, (0, 0), math.pi / 2)["height"], 2)
+        self.assertEqual(roads.surface(edge, (0, 5), math.pi / 2)["height"], 2)
+        self.assertEqual(roads.surface(edge, (0, 15), math.pi / 2)["height"], 7)
+        self.assertEqual(roads.surface(edge, (0, 15), math.pi / 2)["grade"], .5)
+        self.assertEqual(roads.surface(edge, (0, 25), math.pi / 2)["height"], 12)
+
+    def test_grade_limiting_converges_on_long_reverse_ordered_roads(self):
+        nodes = {str(i): [i, 0] for i in range(302)}
+        edges = [{"a": str(i), "b": str(i + 1)} for i in reversed(range(301))]
+        heights = {node: 1000.0 for node in nodes}
+        heights["0"] = 0.0
+        limit_road_grades(nodes, edges, heights)
+        self.assertAlmostEqual(heights["301"], 301 * .12)
+        for edge in edges:
+            self.assertLessEqual(abs(heights[edge["a"]] - heights[edge["b"]]), .12000001)
+
+    def test_retained_pilot_restores_profile_and_rejects_stale_geometry(self):
+        district = json.loads((ROOT / "data/district.json").read_text())
+        elevation = json.loads((ROOT / "data/elevation.json").read_text())
+        reference = json.loads((ROOT / "data/pilot-reference.json").read_text())
+        package = {"node_heights": dict(elevation["node_heights"])}
+        apply_pilot_reference(district, package, reference)
+        self.assertEqual(package["pilot"], reference["pilot"])
+        self.assertEqual(package["node_quality"], reference["node_quality"])
+        for node, anchor in reference["anchors"].items():
+            self.assertAlmostEqual(package["node_heights"][node], anchor["height"], places=5)
+        edge = next(edge for edge in district["edges"] if edge["id"] == reference["pilot"]["ground"])
+        original_way = edge["way"]
+        edge["way"] = -1
+        with self.assertRaisesRegex(ValueError, "road geometry changed"):
+            apply_pilot_reference(district, package, reference)
+        edge["way"] = original_way
+        node = next(iter(reference["anchors"]))
+        district["nodes"][node] = [999999, 999999]
+        with self.assertRaisesRegex(ValueError, "geometry changed"):
+            apply_pilot_reference(district, package, reference)
+
+    def test_pilot_rejects_incompatible_anchor_heights(self):
+        from tools.prepare_pilot import fit_anchor_heights
+        document = {"nodes": {"a": [0, 0], "b": [1, 0]}, "edges": [{"a": "a", "b": "b"}]}
+        with self.assertRaisesRegex(ValueError, "anchors conflict"):
+            fit_anchor_heights(document, {"a": 0, "b": 0}, {"a": 0, "b": 10})
+
     def test_raised_park_ground_uses_outside_samples_without_changing_other_terrain(self):
         grid = {"origin": [0, 0], "spacing": 10, "width": 11, "height": 11,
                 "values": [15 if 20 <= x <= 80 and 20 <= y <= 80 else 7

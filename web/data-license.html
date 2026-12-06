@@ -13,15 +13,18 @@ the combined API response also contains Government data under the terms below. D
 <a href="/api/map" download="district.json">adapted database</a> or the
 <a href="/api/source">bounded original OSM extract</a>. The derived
 <a href="/api/places">named places</a> are also available.
-The separate <a href="/api/transport">transport extract</a> includes its download date and OSM feature IDs.
+The separate <a href="/api/transport">transport extract</a> includes its download date,
+OSM feature IDs and provenance for Kowloon additions from the 2026-12-04
+Geofabrik Hong Kong extract.
 The preparation scripts are included with the project as <code>tools/prepare_map.py</code>
 <code>tools/prepare_places.py</code> and <code>tools/prepare_transport.py</code>.</p>
 <p>本遊戲的道路、目的地、建築物及公園資料來自 OpenStreetMap，並經過處理。
 經處理的區域資料庫亦以 ODbL 1.0 提供。你可以使用以上連結下載原始資料及經處理的資料庫。</p>
 <h2>Facility facades / 設施外牆</h2>
 <p>Facility locations and brand/name classification are derived from a separate bounded
-OpenStreetMap snapshot (22.304–22.324°N, 114.161–114.178°E;
-OSM timestamp 2026-07-15T15:22:01Z), © OpenStreetMap contributors, under ODbL 1.0.
+OpenStreetMap snapshot (original OSM timestamp 2026-07-15T15:22:01Z,
+Kowloon additions from the
+2026-12-04 Geofabrik Hong Kong extract), © OpenStreetMap contributors, under ODbL 1.0.
 Download the <a href="/api/facility-source" download="facility-source.osm.json">original facility OSM extract</a>
 or <a href="/api/facilities" download="facilities.json">derived facade package</a>.
 This supplemental extract is not included in <code>/api/source</code>.

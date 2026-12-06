@@ -4,6 +4,7 @@ import math
 from collections import defaultdict
 
 from roads import DRIVING, Point, project
+from spatial import spatial_keys
 
 
 MAIN_ROADS = {"motorway", "trunk", "primary", "secondary"}
@@ -219,11 +220,7 @@ class Sidewalks:
                 self.popular_citizen_cells[cell] = popular_paths
 
     def keys(self, points, margin=0):
-        for x in range(math.floor((min(p[0] for p in points) - margin) / 40),
-                       math.floor((max(p[0] for p in points) + margin) / 40) + 1):
-            for y in range(math.floor((min(p[1] for p in points) - margin) / 40),
-                           math.floor((max(p[1] for p in points) + margin) / 40) + 1):
-                yield x, y
+        yield from spatial_keys(points, margin)
 
     def add(self, obstacle, points, margin):
         for key in self.keys(points, margin):

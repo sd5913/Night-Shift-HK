@@ -175,6 +175,32 @@ class OrderTests(unittest.TestCase):
         with self.assertRaises(RuleError):
             self.cmd("service")
 
+    def test_taxi_stand_pickup_covers_bay_after_waiting_in_queue(self):
+        bay = self.at_taxi_bay()
+        self.game.advance_taxi_queues(self.session, 0)
+        taxis = self.session.taxi_queues[bay["id"]]
+        self.assertEqual(self.session.taxi_queue, bay["id"])
+        self.assertFalse(self.game.snapshot(self.session)["service_ready"])
+
+        taxis.taxis.clear()
+        centre = tuple(sum(point[axis] for point in bay["polygon"]) / 4 for axis in range(2))
+        for vertex in bay["polygon"]:
+            self.session.point = tuple(.95 * vertex[axis] + .05 * centre[axis] for axis in range(2))
+            with self.subTest(point=self.session.point):
+                self.assertTrue(self.game.snapshot(self.session)["service_ready"])
+
+        self.session.point = tuple(bay["slots"][-1])
+        self.session.speed = 1
+        self.assertFalse(self.game.snapshot(self.session)["service_ready"])
+        self.session.speed = 0
+        self.session.heading = bay["heading"] + math.pi
+        self.assertFalse(self.game.snapshot(self.session)["service_ready"])
+        self.session.heading = bay["heading"]
+        self.session.point = (centre[0] + 100, centre[1] + 100)
+        self.assertFalse(self.game.snapshot(self.session)["service_ready"])
+        self.session.point = tuple(bay["slots"][-1])
+        self.assertEqual(self.cmd("service")["phase"], "boarding")
+
     def test_stand_group_boards_together_with_combined_extras_and_one_paid_trip(self):
         bay = self.at_taxi_bay(0)
         taxis = self.session.taxi_queues[bay["id"]]
@@ -753,6 +779,26 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(response["speed"], 0)
         self.assertEqual(response["phase"], "complete")
         self.assertTrue(response["boarding"]["alighting"])
+
+    def test_dropoff_warns_when_depot_has_no_legal_route_and_recovery_is_paid(self):
+        self.phone_pickup()
+        self.session.destination = "street-78515525:0:419495005"
+        self.session.destination_point = None
+        self.at_stop(self.session.destination)
+        edge = self.game.roads.edges[self.session.edge]
+        depot = self.game.roads.edges[self.game.depot.edge]
+        self.assertTrue(self.game.roads.route(
+            depot, edge, (depot.way,), self.session.closed, self.session.traffic))
+        self.assertIsNone(self.game.roads.route(
+            edge, depot, self.session.history, self.session.closed, self.session.traffic))
+        response = self.cmd("service")
+        self.assertEqual(response["warning"], "returnUnreachable")
+        money = self.session.money
+        self.advance(2)
+        response = self.cmd("recover")
+        self.assertEqual(response["money"], money - 20)
+        self.assertEqual(response["warning"], "")
+        self.assertEqual(response["edge"], depot.id)
 
     def test_dropoff_stops_the_taxi_when_reversing_slowly(self):
         self.phone_pickup()

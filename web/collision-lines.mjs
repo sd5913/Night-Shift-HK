@@ -1,5 +1,5 @@
-import { RoadNetwork, project } from "./physics.mjs?v=tunnel-clearance-1";
-import { surfacePose, surfaceSegments } from "./elevation.mjs?v=tunnel-clearance-1";
+import { RoadNetwork, project } from "./physics.mjs?v=gas-forecourts-1";
+import { surfacePose, surfaceSegments } from "./elevation.mjs?v=gas-forecourts-1";
 import { straightJoin } from "./straight-lines.mjs";
 import { bayIntervals } from "./taxi-bays.mjs";
 import { SpatialGrid, pointBounds } from "./spatial-grid.mjs";
@@ -11,7 +11,7 @@ const mapLines = new WeakMap();
 export const COLLISION_LINE_WIDTH = .25;
 const pointAt = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 
-function rectangleInterval(a, b, bounds) {
+export function rectangleInterval(a, b, bounds) {
   let low = 0, high = 1;
   for (let axis = 0; axis < 2; axis++) {
     const delta = b[axis] - a[axis];
@@ -47,20 +47,99 @@ export function capsuleIntervals(a, b, roads, edge, inset = 0) {
 }
 
 const physicalKey = edge => `${edge.width ?? edge.kind}:${[edge.a, edge.b].sort().join(":")}`;
+const WAY_CACHE_LINES = 20000;
+const WAY_CACHE_COUNT = 64;
 
 export class CollisionLines {
   constructor(data) {
     this.roads = new RoadNetwork(data);
-    this.bays = data.taxi_bays ?? [];
+    this.bays = [...(data.taxi_bays ?? []), ...(data.gas_bays ?? [])];
   }
   all() {
     if (this.lines) return this.lines;
+    this.lines = this.build(this.edges(), this.bays);
+    return this.lines;
+  }
+  edges() {
+    this.physicalEdges ??= [...new Map([...this.roads.edges.values()]
+      .map(edge => [physicalKey(edge), edge])).values()];
+    return this.physicalEdges;
+  }
+  forEdge(edge) {
+    if (!this.waysByKey) {
+      this.waysByKey = new Map();
+      this.edgesByWay = new Map();
+      this.baysByWay = new Map();
+      this.wayCache = new Map();
+      this.wayCacheLines = 0;
+      const addWay = item => {
+        const key = physicalKey(item);
+        if (!this.waysByKey.has(key)) this.waysByKey.set(key, new Set());
+        this.waysByKey.get(key).add(item.way);
+      };
+      for (const item of this.edges()) {
+        if (!this.edgesByWay.has(item.way)) this.edgesByWay.set(item.way, []);
+        this.edgesByWay.get(item.way).push(item);
+        addWay(item);
+      }
+      for (const bay of this.bays) {
+        const parent = this.roads.edges.get(bay.edge);
+        if (!parent) throw new Error(`Taxi bay ${bay.id} has unknown parent edge ${bay.edge}`);
+        if (!this.baysByWay.has(parent.way)) this.baysByWay.set(parent.way, []);
+        this.baysByWay.get(parent.way).push(bay);
+        addWay(parent);
+      }
+    }
+    const key = physicalKey(edge), result = [];
+    for (const way of this.waysByKey.get(key) ?? []) {
+      let entry = this.wayCache.get(way);
+      if (entry) {
+        this.wayCache.delete(way);
+      } else {
+        const lines = this.build(this.edgesByWay.get(way) ?? [], this.baysByWay.get(way) ?? []);
+        const byKey = new Map();
+        for (const line of lines) {
+          const lineKey = physicalKey(line.edge);
+          if (!byKey.has(lineKey)) byKey.set(lineKey, []);
+          byKey.get(lineKey).push(line);
+        }
+        entry = { byKey, count: lines.length };
+        if (entry.count <= WAY_CACHE_LINES) this.wayCacheLines += entry.count;
+      }
+      if (entry.count <= WAY_CACHE_LINES) {
+        this.wayCache.set(way, entry);
+        while (this.wayCacheLines > WAY_CACHE_LINES || this.wayCache.size > WAY_CACHE_COUNT) {
+          const oldest = this.wayCache.keys().next().value;
+          this.wayCacheLines -= this.wayCache.get(oldest).count;
+          this.wayCache.delete(oldest);
+        }
+      }
+      for (const line of entry.byKey.get(key) ?? []) result.push(line);
+    }
+    return result;
+  }
+  inBounds(bounds) {
+    this.edgeIndex ??= new SpatialGrid(this.edges(), edge => pointBounds(
+      [this.roads.nodes[edge.a], this.roads.nodes[edge.b]], this.roads.radius(edge)), 256);
+    this.bayIndex ??= new SpatialGrid(this.bays, bay => pointBounds(bay.polygon), 32);
+    return this.build(this.edgeIndex.query(bounds), this.bayIndex.query(bounds))
+      .flatMap(line => {
+        const { a, b } = line;
+        if ((a[0] === bounds[2] && b[0] === bounds[2])
+            || (a[1] === bounds[3] && b[1] === bounds[3])) return [];
+        const clipped = rectangleInterval(a, b, bounds);
+        if (!clipped.length) return [];
+        const [first, last] = clipped[0];
+        return [{ ...line, a: pointAt(a, b, first), b: pointAt(a, b, last),
+          startCap: first === 0, endCap: last === 1 }];
+      });
+  }
+  build(edges, bays) {
     const roads = this.roads;
-    const edges = new Map([...roads.edges.values()].map(edge => [physicalKey(edge), edge]));
     const [left, top, right, bottom] = roads.bounds;
     const bounds = roads.bounds;
     const lines = [];
-    const bayIndex = new SpatialGrid(this.bays, bay => pointBounds(bay.polygon), 32);
+    const bayIndex = this.bayIndex ??= new SpatialGrid(this.bays, bay => pointBounds(bay.polygon), 32);
     const add = (a, b, edge, border = false, boundaryBay = null) => {
       const clipped = rectangleInterval(a, b, bounds);
       if (!clipped.length) return;
@@ -117,7 +196,7 @@ export class CollisionLines {
         }
       }
     };
-    for (const edge of edges.values()) {
+    for (const edge of edges) {
       const a = roads.nodes[edge.a], b = roads.nodes[edge.b], r = roads.radius(edge);
       const arcSteps = Math.max(8, Math.ceil(Math.PI / Math.acos(Math.max(-1, 1 - .01 / r))));
       const angle = roads.angle(edge), ring = [];
@@ -141,7 +220,7 @@ export class CollisionLines {
         for (const [low, high] of clipped) add(pointAt(start, end, low), pointAt(start, end, high), edge, true);
       }
     }
-    for (const bay of this.bays) {
+    for (const bay of bays) {
       const edge = roads.edges.get(bay.edge);
       if (!edge) throw new Error(`Taxi bay ${bay.id} has unknown parent edge ${bay.edge}`);
       for (let i = 0; i < bay.polygon.length - 1; i++)
@@ -197,8 +276,7 @@ export class CollisionLines {
         removed.add(candidate);
       }
     }
-    this.lines = lines.filter(line => !removed.has(line));
-    return this.lines;
+    return lines.filter(line => !removed.has(line));
   }
 }
 

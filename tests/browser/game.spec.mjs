@@ -61,7 +61,7 @@ test("the complete story fades to black and pulls the 3D camera back before star
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const render = Map3DView.prototype.render;
     window.introCameraDistances = [];
     Map3DView.prototype.render = function (...args) {

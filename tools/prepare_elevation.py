@@ -9,6 +9,13 @@ from pathlib import Path
 import urllib.request
 import zlib
 
+if __package__:
+    from .grade_limits import grade_envelope, grade_neighbors
+    from .prepare_pilot import fit_anchor_heights
+else:
+    from grade_limits import grade_envelope, grade_neighbors
+    from prepare_pilot import fit_anchor_heights
+
 ROOT = Path(__file__).resolve().parents[1]
 DTM_URL = "https://www.landsd.gov.hk/landsd_psi_data/SMO/data/Whole_HK_DTM_5m.zip"
 DTM_PAGE = "https://data.gov.hk/en-data/dataset/hk-landsd-openmap-5m-grid-dtm"
@@ -186,6 +193,32 @@ def road_layer_offset(edge):
     return layer * 6
 
 
+def apply_pilot_reference(document, package, reference):
+    if reference.get("schema") != 1 or reference.get("origin") != document["origin"]:
+        raise ValueError("Invalid pilot reference or map origin")
+    pilot = reference["pilot"]
+    road_ids = {pilot["bridge"], pilot["ground"]}
+    roads = {edge["id"]: {key: edge[key] for key in ("a", "b", "way", "layer", "bridge", "tunnel")}
+             for edge in document["edges"] if edge["id"] in road_ids}
+    road_nodes = {node: document["nodes"][node] for edge in roads.values()
+                  for node in (edge["a"], edge["b"])}
+    if roads != reference["roads"] or road_nodes != reference["road_nodes"] or set(roads) != road_ids:
+        raise ValueError("Pilot reference road geometry changed; rebuild the pilot")
+    anchors = reference["anchors"]
+    if (set(anchors) != set(pilot["profile_nodes"])
+            or set(anchors) != set(reference["node_quality"])
+            or any(document["nodes"].get(node) != value["point"] for node, value in anchors.items())):
+        raise ValueError("Pilot reference anchor geometry changed; rebuild the pilot")
+    fit_anchor_heights(document, package["node_heights"],
+                       {node: value["height"] for node, value in anchors.items()})
+    package["pilot"] = pilot
+    package["node_quality"] = reference["node_quality"]
+
+
+def limit_road_grades(nodes, edges, heights):
+    heights.update(grade_envelope(grade_neighbors(nodes, edges), heights))
+
+
 def build(refresh=False):
     document = json.loads((ROOT / "data/district.json").read_text())
     cache = ROOT / "data/elevation.json"
@@ -213,17 +246,7 @@ def build(refresh=False):
         heights[n] = sample(ground, nodes[n]) + sum(offsets) / len(offsets)
     # Shared graph nodes guarantee ramp continuity. Bound grades to 12%; lower
     # high endpoints instead of inventing physical jumps at bridge/tunnel tags.
-    for _ in range(200):
-        changed = False
-        for edge in document["edges"]:
-            a, b = edge["a"], edge["b"]
-            limit = math.dist(nodes[a], nodes[b]) * .12
-            if heights[a] > heights[b] + limit:
-                heights[a], changed = heights[b] + limit, True
-            elif heights[b] > heights[a] + limit:
-                heights[b], changed = heights[a] + limit, True
-        if not changed:
-            break
+    limit_road_grades(nodes, document["edges"], heights)
     source = json.loads((ROOT / "data/source.osm.json").read_text())
     osm_nodes = {e["id"]: e for e in source["elements"] if e["type"] == "node"}
     lat, lon = document["origin"]
@@ -270,6 +293,8 @@ def build(refresh=False):
              "warning": "Layer/bridge/tunnel and height tags are not survey measurements."},
         ],
     }
+    reference = json.loads((ROOT / "data/pilot-reference.json").read_text(encoding="utf-8"))
+    apply_pilot_reference(document, package, reference)
     cache.write_text(json.dumps(package, separators=(",", ":")), encoding="utf-8")
     print(f"Packaged {len(grid['values'])} district DTM samples, {len(heights)} road nodes, {len(buildings)} buildings")
 

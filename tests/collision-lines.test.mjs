@@ -73,6 +73,74 @@ test("static geometry is shared across movement and covers the whole map", () =>
   assert.ok(!near(lines, 36, 0), "there must be no local-cache end cap");
 });
 
+test("local boundary queries preserve crossings and taxi bays without building the whole map", () => {
+  const data = fixture();
+  data.taxi_bays = [{ id: "stand", edge: "0", edges: ["0", "0r"],
+    polygon: [[-80, 4.9], [-77, 8], [-53, 8], [-50, 4.9]] }];
+  const renderer = new CollisionLines(data);
+  const local = renderer.inBounds([-90, -15, 25, 15]);
+  assert.equal(renderer.lines, undefined);
+  const all = renderer.all();
+  for (const [x, y] of [[-90, 5], [-65, 5], [-65, 8], [-20, -5],
+    [0, 5], [0, -5], [20, 5]]) {
+    assert.equal(near(local, x, y), near(all, x, y), `boundary at ${x}, ${y}`);
+  }
+  assert.ok(!local.some(line => Math.min(line.a[0], line.b[0]) > 25));
+});
+
+test("chunk clipping preserves continuous sides without caps at the seam", () => {
+  const data = { nodes: { a: [-100, 0], b: [100, 0] },
+    edges: [{ id: "road", way: 1, a: "a", b: "b", kind: "residential" }],
+    bounds: [-150, -150, 150, 150],
+    driving: { taxi_length: 5.4, widths: { residential: 10 } } };
+  const renderer = new CollisionLines(data);
+  const west = renderer.inBounds([-128, -128, 0, 128]);
+  const east = renderer.inBounds([0, -128, 128, 128]);
+  const westSide = west.find(line => near([line], -10, 5));
+  const eastSide = east.find(line => near([line], 10, 5));
+  assert.ok(westSide && eastSide);
+  const westSeam = westSide.a[0] === 0 ? ["a", "startCap"] : ["b", "endCap"];
+  const eastSeam = eastSide.a[0] === 0 ? ["a", "startCap"] : ["b", "endCap"];
+  assert.deepEqual(westSide[westSeam[0]], eastSide[eastSeam[0]]);
+  assert.equal(westSide[westSeam[1]], false);
+  assert.equal(eastSide[eastSeam[1]], false);
+});
+
+test("per-edge boundaries match global merging across ways and taxi bays", () => {
+  const data = fixture();
+  data.edges[2].way = data.edges[3].way = data.edges[0].way;
+  data.edges.push({ ...data.edges[0], id: "coincident", way: 99 });
+  data.bounds = [-90, -90, 90, 90];
+  data.elevation = { node_heights: { a: 4, b: 4, c: 4, d: 4, e: 20, f: 20 } };
+  data.taxi_bays = [{ id: "stand", edge: "0", edges: ["0", "0r"],
+    polygon: [[-80, 4.9], [-77, 8], [-53, 8], [-50, 4.9]] },
+  { id: "other", edge: "coincident", edges: ["coincident"],
+    polygon: [[-40, -4.9], [-37, -8], [-23, -8], [-20, -4.9]] }];
+  const renderer = new CollisionLines(data);
+  const key = edge => `${edge.width ?? edge.kind}:${[edge.a, edge.b].sort().join(":")}`;
+  const global = renderer.all();
+  const sorted = lines => lines.map(line => JSON.stringify(line)).sort();
+  for (const edge of data.edges) {
+    assert.deepEqual(sorted(renderer.forEdge(edge)), sorted(global.filter(line => key(line.edge) === key(edge))));
+  }
+});
+
+test("per-edge boundary cache evicts old ways and rebuilds them unchanged", () => {
+  const data = fixture(false);
+  for (let i = 0; i < 70; i++) {
+    data.nodes[`a${i}`] = [-90, -90 + i * 2];
+    data.nodes[`b${i}`] = [-80, -90 + i * 2];
+    data.edges.push({ id: `edge${i}`, way: `way${i}`, a: `a${i}`, b: `b${i}`, kind: "residential" });
+  }
+  const renderer = new CollisionLines(data);
+  const first = renderer.forEdge(data.edges[6]);
+  for (const edge of data.edges.slice(7)) renderer.forEdge(edge);
+  assert.ok(renderer.wayCache.size <= 64);
+  assert.ok(renderer.wayCacheLines <= 20000);
+  assert.ok(!renderer.wayCache.has("way0"));
+  assert.deepEqual(renderer.forEdge(data.edges[6]), first);
+});
+
 test("taxi bay opens its parent curb and adds the tapered outside boundary", () => {
   const data = fixture(false);
   data.taxi_bays = [{ id: "stand", edge: "0", edges: ["0", "0r"],
@@ -90,6 +158,7 @@ test("a bay with a missing parent edge is rejected", () => {
   data.taxi_bays = [{ id: "stand", edge: "missing", edges: [],
     polygon: [[-80, 4.9], [-77, 8], [-53, 8], [-50, 4.9]] }];
   assert.throws(() => new CollisionLines(data).all(), /unknown parent edge missing/);
+  assert.throws(() => new CollisionLines(data).forEdge(data.edges[0]), /unknown parent edge missing/);
 });
 
 test("district border is marked only on the road surface", () => {

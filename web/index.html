@@ -9,13 +9,13 @@
 </head>
 <body>
   <main id="game">
-    <canvas id="map" aria-label="Driving map of Mong Kok and Yau Ma Tei"></canvas>
-    <canvas id="map-3d" aria-label="3D driving view of Mong Kok and Yau Ma Tei" hidden></canvas>
+    <canvas id="map" aria-label="Driving map of Kowloon"></canvas>
+    <canvas id="map-3d" aria-label="3D driving view of Kowloon" hidden></canvas>
     <aside id="minimap-panel" class="minimap panel" hidden>
       <canvas id="minimap" aria-label="Live top-down driving minimap"></canvas>
     </aside>
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Night Shift HK home"><span class="brand-icon">的</span><span>NIGHT SHIFT <b>HK</b><small data-i18n="district">MONG KOK · YAU MA TEI</small></span></a>
+      <a class="brand" href="/" aria-label="Night Shift HK home"><span class="brand-icon">的</span><span>NIGHT SHIFT <b>HK</b><small data-i18n="district">KOWLOON</small></span></a>
       <div class="header-actions"><span class="live"><i></i><span data-i18n="simulated">SIMULATED CITY</span></span><button id="language" class="quiet" data-i18n-aria="changeLanguage" aria-label="Change language">繁中</button><button id="pause" class="quiet" data-i18n="pause">Pause</button></div>
     </header>
 
@@ -187,7 +187,7 @@
     <p data-i18n="pausetext">The taxi, shift clock, and fuel are paused.</p>
     <button id="pause-settings" class="secondary" data-i18n="settings">Settings</button>
     <button id="resume" class="primary" data-i18n="resume">Back to the streets</button>
-    <button id="recover-pause" class="secondary" data-i18n="recover">Return to rest stop · up to $20</button>
+    <button id="recover-pause" class="secondary" data-i18n="recover">Go to nearest gas station · up to $20</button>
   </dialog>
   <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
     <header class="settings-header">
@@ -304,7 +304,7 @@
   </dialog>
   <dialog id="garage-dialog">
     <div class="dialog-eyebrow" data-i18n="garage">REST STOP / GARAGE</div><h2 data-i18n="pitstop">A little care goes a long way.</h2>
-    <p data-i18n="garagetext">Refuel and install upgrades while stopped at the blue rest-stop marker. Upgrades last for this shift.</p>
+    <p data-i18n="garagetext">Refuel and install upgrades while stopped at the rest stop or a gas station. Upgrades last for this shift.</p>
     <button id="refuel" class="secondary" data-i18n="refuel">Fill tank · $0.50 per %</button>
     <div class="garage-upgrade-cards" role="group" data-i18n-aria="upgradeBoard" aria-label="Taxi upgrade board">
       <button id="engine" class="garage-upgrade-card">
@@ -338,8 +338,8 @@
         <small id="durability-status" class="garage-upgrade-status"></small>
       </button>
     </div>
-    <button id="recover" class="secondary" data-i18n="recover">Return to rest stop · up to $20</button>
-    <p class="muted" data-i18n="recoveryhelp">Recovery returns you to the rest stop without adding fuel. If you run out of fuel, stop first; an onboard passenger leaves with a $100 penalty and no fare.</p>
+    <button id="recover" class="secondary" data-i18n="recover">Go to nearest gas station · up to $20</button>
+    <p id="recovery-help" class="muted" data-i18n="recoveryhelp">Recovery takes you to the nearest gas station without adding fuel. If you run out of fuel, stop first; an onboard passenger leaves with a $100 penalty and no fare.</p>
     <button id="garage-close" class="primary" data-i18n="resume">Back to the streets</button>
   </dialog>
   <dialog id="error-dialog">
@@ -348,6 +348,6 @@
     <button id="error-close" class="secondary" data-i18n="dismiss">Dismiss and stay paused</button>
     <button id="restart" class="text-button" data-i18n="restart">Start a new shift (lose progress)</button>
   </dialog>
-  <script type="module" src="/app.mjs?v=advert-face-wear-1"></script>
+  <script type="module" src="/app.mjs?v=gas-forecourts-1"></script>
 </body>
 </html>

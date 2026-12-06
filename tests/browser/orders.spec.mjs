@@ -6,7 +6,7 @@ test("alighting passenger and open door project to the taxi left in the 3D chase
   await page.goto("/");
   const results = await page.evaluate(async () => {
     const [{ Map3DView }, THREE] = await Promise.all([
-      import("/map3d.mjs?v=advert-face-wear-1"), import("/vendor/three/three.module.min.js"),
+      import("/map3d.mjs?v=gas-forecourts-1"), import("/vendor/three/three.module.min.js"),
     ]);
     const view = Object.assign(Object.create(Map3DView.prototype), {
       data: { driving: { taxi_width: 1.7 } },
@@ -50,7 +50,7 @@ test("pedestrian signals reuse geometry and hit animations recover in both views
   await page.goto("/");
   const result = await page.evaluate(async () => {
     const [{ Map3DView }, { MapView }, THREE] = await Promise.all([
-      import("/map3d.mjs?v=advert-face-wear-1"), import("/map.mjs?v=pedestrian-network-1"),
+      import("/map3d.mjs?v=gas-forecourts-1"), import("/map.mjs?v=gas-forecourts-1"),
       import("/vendor/three/three.module.min.js"),
     ]);
     const view = Object.assign(Object.create(Map3DView.prototype), {
@@ -104,7 +104,7 @@ test("pedestrian signals reuse geometry and hit animations recover in both views
 test("citizens and passengers stand on their road level after elevation is enabled", async ({ page }) => {
   await page.goto("/");
   const heights = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const THREE = await import("/vendor/three/three.module.min.js");
     const ground = { id: "ground", a: "a", b: "b" };
     const bridge = { id: "bridge", a: "c", b: "d" };
@@ -152,7 +152,7 @@ test("citizens and passengers stand on their road level after elevation is enabl
 test("3D accessories persist through boarding and pooled citizens reset their seated pose", async ({ page }, testInfo) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const THREE = await import("/vendor/three/three.module.min.js");
     const view = Object.assign(Object.create(Map3DView.prototype), {
       data: { driving: { taxi_width: 1.7 } },
@@ -383,6 +383,52 @@ test("stand UI distinguishes empty passenger lines and itemizes a whole group's 
   await expect(page.locator("#fare-breakdown")).toContainText("Large luggage ×3 · HK$ 18");
   await expect(page.locator("#fare-breakdown")).toContainText("Dog ×1 · Cat ×1 · HK$ 10");
   await expect(page.locator("#fare-breakdown")).not.toContainText("Phone booking");
+});
+
+test("gas station opens the garage once per visit and hides recovery", async ({ page }) => {
+  const fixture = await dispatchFixture(page);
+  Object.assign(fixture.state, {
+    phase: "pickup", service_ready: false, gas_station_area: true, gas_station_ready: true,
+    garage_ready: true, depot_ready: false,
+  });
+  await expect(page.locator("#garage-dialog")).toBeVisible();
+  await expect(page.locator("#recover")).toBeHidden();
+  await expect(page.locator("#recovery-help")).toBeHidden();
+  await page.locator("#garage-close").click();
+  await expect(page.locator("#garage-dialog")).toBeHidden();
+  await page.waitForTimeout(1000);
+  await expect(page.locator("#garage-dialog")).toBeHidden();
+  Object.assign(fixture.state, { gas_station_area: false, gas_station_ready: false, garage_ready: false });
+  await page.waitForTimeout(700);
+  Object.assign(fixture.state, { gas_station_area: true, gas_station_ready: true, garage_ready: true });
+  await expect(page.locator("#garage-dialog")).toBeVisible();
+});
+
+test("gas station warns and blocks service with a passenger", async ({ page }) => {
+  const fixture = await dispatchFixture(page);
+  Object.assign(fixture.state, {
+    phase: "onboard", service_ready: false, gas_station_area: true, gas_station_ready: true,
+    garage_ready: false, depot_ready: false, fuel: 60, money: 1000,
+  });
+  await expect(page.locator("#notice")).toContainText("Cannot refuel or upgrade while a passenger");
+  await expect(page.locator("#garage-dialog")).toBeHidden();
+  await page.locator("#garage").click();
+  await expect(page.locator("#refuel")).toBeDisabled();
+  await expect(page.locator("#engine")).toBeDisabled();
+  await expect(page.locator("#recover")).toBeVisible();
+});
+
+test("the rest stop keeps its existing behavior when a gas station overlaps", async ({ page }) => {
+  const fixture = await dispatchFixture(page);
+  Object.assign(fixture.state, {
+    phase: "onboard", service_ready: false, gas_station_area: true, gas_station_ready: true,
+    garage_ready: true, depot_ready: true, fuel: 60, money: 1000,
+  });
+  await page.waitForTimeout(1000);
+  await expect(page.locator("#garage-dialog")).toBeHidden();
+  await expect(page.locator("#notice")).not.toContainText("Cannot refuel or upgrade while a passenger");
+  await page.locator("#garage").click();
+  await expect(page.locator("#refuel")).toBeEnabled();
 });
 
 test("phone pickup route distance matches the trip panel before and after accepting", async ({ page }) => {
@@ -985,7 +1031,7 @@ test("randomized order points drive the trip distance and 3D marker", async ({ p
   fixture.state.offers[0].pickup_point = [75, 0];
   fixture.state.destination_point = [230, 0];
   await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const render = Map3DView.prototype.render;
     Map3DView.prototype.render = function (...args) {
       window.randomPointView = this;
@@ -1170,7 +1216,7 @@ test("restricted access reminder follows the current road and preserves other no
   const reminder = page.locator("#access-notice");
   await expect(reminder).toBeHidden();
   await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=pedestrian-network-1");
+    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
     const render = MapView.prototype.render;
     MapView.prototype.render = function (...args) {
       this.edges.get("road").restricted = Boolean(window.restrictedRoad);
@@ -1209,7 +1255,7 @@ test("only normal empty-taxi 3D view reports visible walkers for hailing", async
 test("passenger animation never rewinds while movement acknowledgements are delayed", async ({ page }) => {
   const fixture = await dispatchFixture(page, 350);
   await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=pedestrian-network-1");
+    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
     const render = MapView.prototype.render;
     window.passengerTimes = [];
     MapView.prototype.render = function (car, state, ...rest) {

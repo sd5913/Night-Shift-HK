@@ -29,6 +29,7 @@ export class VisualStream {
     this.onRecovery = onRecovery;
     this.cache = new Map();
     this.shapeChunks = new Map();
+    this.transportChunks = new Map();
     this.overlappingShapes = new Set();
     this.pending = new Map();
     this.failures = new Map();
@@ -41,8 +42,8 @@ export class VisualStream {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
-  interest(name, bounds, now = performance.now()) {
-    this.interests.set(name, { bounds, at: now });
+  interest(name, region, now = performance.now()) {
+    this.interests.set(name, { ...(Array.isArray(region) ? { bounds: region } : region), at: now });
     if (this.lastUpdate !== undefined && now - this.lastUpdate < 250) return;
     this.lastUpdate = now;
     const desired = new Map(), size = this.manifest.size;
@@ -55,7 +56,10 @@ export class VisualStream {
           const key = `${x}:${y}`;
           if (!this.keys.has(key)) continue;
           const distance = Math.hypot((x + .5) * size - cx, (y + .5) * size - cy);
-          const priority = distance + (name === "player" ? 0 : 1000);
+          const score = interest.priority
+            ? interest.priority([x * size, y * size, (x + 1) * size, (y + 1) * size]) : distance;
+          if (!Number.isFinite(score)) continue;
+          const priority = score + (name === "player" ? 0 : 10000);
           desired.set(key, Math.min(desired.get(key) ?? Infinity, priority));
         }
     }
@@ -101,9 +105,32 @@ export class VisualStream {
           && shape.points.every(point => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite))
           && validModel(shape.building?.model) && validFacilities(shape.facilities)))
         throw new Error(`Invalid visual shapes in chunk ${key}.`);
+      if (this.data.transport && (!Array.isArray(chunk.transport)
+          || !chunk.transport.every(item => typeof item.id === "string" && item.id.length > 0
+            && ["bus", "taxi", "mtr"].includes(item.kind)
+            && Array.isArray(item.point) && item.point.length === 2 && item.point.every(Number.isFinite))))
+        throw new Error(`Invalid transport features in chunk ${key}.`);
+      const transportIds = new Set();
+      for (const item of chunk.transport ?? []) {
+        const existing = this.transportChunks.get(item.id);
+        if (transportIds.has(item.id)
+            || (existing && JSON.stringify(existing.item) !== JSON.stringify(item)))
+          throw new Error(`Conflicting transport feature ${item.id} in chunk ${key}.`);
+        transportIds.add(item.id);
+      }
       if (controller.signal.aborted || this.disposed || !this.desired.has(key)) return;
       this.cache.set(key, chunk);
       this.failures.delete(key);
+      let transportChanged = false;
+      for (const item of chunk.transport ?? []) {
+        let entry = this.transportChunks.get(item.id);
+        if (!entry) {
+          entry = { item, keys: new Set() };
+          this.transportChunks.set(item.id, entry);
+          transportChanged = true;
+        }
+        entry.keys.add(key);
+      }
       const changed = new Set();
       for (const shape of chunk.backdrop) {
         if (!this.shapeChunks.has(shape.id)) this.shapeChunks.set(shape.id, new Map());
@@ -117,6 +144,14 @@ export class VisualStream {
         if (!oldest) break;
         const evicted = this.cache.get(oldest);
         this.cache.delete(oldest);
+        for (const item of evicted.transport ?? []) {
+          const entry = this.transportChunks.get(item.id);
+          entry.keys.delete(oldest);
+          if (!entry.keys.size) {
+            this.transportChunks.delete(item.id);
+            transportChanged = true;
+          }
+        }
         for (const shape of evicted.backdrop) {
           const chunks = this.shapeChunks.get(shape.id);
           if (!chunks) continue;
@@ -149,6 +184,8 @@ export class VisualStream {
       while (a < unchanged.length && b < updates.length)
         shapes.push(unchanged[a].id < updates[b].id ? unchanged[a++] : updates[b++]);
       this.data.backdrop = shapes.concat(unchanged.slice(a), updates.slice(b));
+      if (transportChanged) this.data.transport = [...this.transportChunks.values()]
+        .map(entry => entry.item).sort((a, b) => a.id.localeCompare(b.id));
       this.publishedBackdrop = true;
       this.revision++;
       for (const listener of this.listeners) listener();
@@ -170,6 +207,7 @@ export class VisualStream {
     this.listeners.clear();
     this.cache.clear();
     this.shapeChunks.clear();
+    this.transportChunks.clear();
     this.overlappingShapes.clear();
   }
 }

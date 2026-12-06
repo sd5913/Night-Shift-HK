@@ -1,9 +1,23 @@
-import { Map3DView } from "./map3d.mjs?v=advert-face-wear-1";
-import { MapView } from "./map.mjs?v=pedestrian-network-1";
+import { Map3DView } from "./map3d.mjs?v=gas-forecourts-1";
+import { MapView } from "./map.mjs?v=gas-forecourts-1";
 import { SpatialGrid, pointBounds } from "./spatial-grid.mjs";
 
 let view;
 let revision = 0;
+let curbTask;
+function sendCurbs() {
+  const tiles = [];
+  while (tiles.length < 16) {
+    const result = curbTask.next();
+    if (result.done) {
+      curbTask = null;
+      break;
+    }
+    if (result.value) tiles.push(result.value);
+  }
+  if (tiles.length) self.postMessage({ type: "curbs", tiles }, tiles.map(tile => tile.buffer));
+  else self.postMessage({ type: "curbs-complete" });
+}
 self.onmessage = ({ data }) => {
   if (data.type === "city-init") {
     view = Object.create(Map3DView.prototype);
@@ -49,12 +63,14 @@ self.onmessage = ({ data }) => {
     }
     view.directionLines = { geometry: { dispose() {} } };
     if (data.curbs) {
-      const task = view.curbMarkings();
-      let result;
-      do { result = task.next(); } while (!result.done);
-      const positions = new Float32Array(result.value);
-      self.postMessage({ type: "curbs", positions }, [positions.buffer]);
+      curbTask = view.curbMarkings(true);
+      sendCurbs();
     }
+    return;
+  }
+  if (data.type === "curbs-next") {
+    if (curbTask) sendCurbs();
+    else self.postMessage({ type: "curbs-complete" });
     return;
   }
   if (data.type === "visuals") {

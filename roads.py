@@ -10,8 +10,9 @@ import warnings
 from pathlib import Path
 from typing import TypedDict
 from elevation import surface_pose, slope_speed_limit
-from tunnel_clearance import correct_tunnel_clearance
+from tunnel_clearance import resolve_tunnel_clearance
 from taxi_bays import build_taxi_bays, point_in_bay
+from spatial import road_segment_key
 
 
 Point = tuple[float, float]
@@ -80,6 +81,24 @@ class Edge:
     covered: str = "no"
 
 
+Closure = int | str
+
+
+def segment_key(edge: Edge) -> str:
+    return road_segment_key(edge.way, edge.a, edge.b)
+
+
+def closure_token(edge: Edge, closed: set[Closure]) -> Closure | None:
+    if edge.way in closed:
+        return edge.way
+    key = segment_key(edge)
+    return key if key in closed else None
+
+
+def sorted_closures(closed: set[Closure]) -> list[Closure]:
+    return sorted(closed, key=lambda value: (isinstance(value, str), value))
+
+
 @dataclass(frozen=True, slots=True)
 class Match:
     edge: Edge
@@ -129,6 +148,8 @@ class RoadMap:
             raise ValueError("Missing place package; run tools/prepare_places.py")
         width_path = path.with_name("road-widths.json")
         width_version = ""
+        self.width_conflict_ways: set[int] = set()
+        self.width_conflict_segments: set[str] = set()
         if width_path.exists():
             width_bytes = width_path.read_bytes()
             widths = json.loads(width_bytes)
@@ -145,9 +166,56 @@ class RoadMap:
                 edge["width_source"] = value["source"] + ("-spacing-constrained" if value["spacing_constrained"] else "")
             self.document["road_width_audit"] = widths["audit"]
             if widths["conflicts"]:
+                edges_by_id = {edge["id"]: edge for edge in self.document["edges"]}
+                self.width_conflict_ways = {
+                    edges_by_id[edge_id]["way"]
+                    for conflict in widths["conflicts"] for edge_id in conflict["edges"]
+                }
+                self.width_conflict_segments = {
+                    road_segment_key(edges_by_id[edge_id]["way"], edges_by_id[edge_id]["a"], edges_by_id[edge_id]["b"])
+                    for conflict in widths["conflicts"] for edge_id in conflict["edges"]
+                }
                 warnings.warn(f"{len(widths['conflicts'])} unresolved road-width pairs; see {width_path}", stacklevel=2)
         elif path.name == "district.json":
             raise ValueError("Missing road-width package; run tools/prepare_road_widths.py")
+        safety_path = path.with_name("safety-closures.json")
+        safety_segments: dict[str, str] = {}
+        safety_version = ""
+        if safety_path.exists():
+            safety_bytes = safety_path.read_bytes()
+            package = json.loads(safety_bytes)
+            if not isinstance(package, dict):
+                raise ValueError("Invalid safety closure package")
+            if package.get("map_version") != self.version:
+                raise ValueError("The safety closure package is stale for this map")
+            segments = package.get("segments")
+            if not isinstance(segments, list):
+                raise ValueError("Invalid safety closure package")
+            edges_by_id = {edge["id"]: edge for edge in self.document["edges"]}
+            for item in segments:
+                if (not isinstance(item, dict) or not isinstance(item.get("edge"), str)
+                        or item["edge"] not in edges_by_id or not isinstance(item.get("reason"), str)
+                        or not item["reason"].strip()):
+                    raise ValueError("Invalid safety closure segment or reason")
+                edge = edges_by_id[item["edge"]]
+                key = road_segment_key(edge["way"], edge["a"], edge["b"])
+                if key in safety_segments:
+                    raise ValueError(f"Duplicate safety closure segment: {key}")
+                safety_segments[key] = item["reason"]
+            safety_version = "-safety-" + hashlib.sha256(safety_bytes).hexdigest()[:12]
+        boundaries_path = path.with_name("map-boundaries.json")
+        if boundaries_path.exists():
+            boundaries = json.loads(boundaries_path.read_text(encoding="utf-8"))
+            if boundaries.get("map_version") != self.version or not isinstance(boundaries.get("ends"), list):
+                raise ValueError("Map boundary package is stale or invalid; run tools/prepare_map.py --boundaries-only")
+            source_edges = {edge["id"]: edge for edge in self.document["edges"]}
+            if any(not isinstance(end, dict) or end.get("edge") not in source_edges
+                   or end.get("node") not in (source_edges[end["edge"]]["a"], source_edges[end["edge"]]["b"])
+                   for end in boundaries["ends"]):
+                raise ValueError("Map boundary package references invalid roads")
+            self.document["boundary_ends"] = boundaries["ends"]
+        elif path.name == "district.json":
+            raise ValueError("Missing map boundary package; run tools/prepare_map.py --boundaries-only")
         elevation_path = path.with_name("elevation.json")
         self.elevation = json.loads(elevation_path.read_text()) if elevation_path.exists() else None
         if self.elevation and self.elevation["map_version"] != self.version:
@@ -166,14 +234,29 @@ class RoadMap:
         self.document["edges"] = [asdict(e) for e in self.edges.values()]
         self.max_radius = max(self.radius(edge) for edge in self.edges.values())
         if self.elevation:
-            heights, profiles, junctions, pieces = correct_tunnel_clearance(
-                self.nodes, self.elevation["node_heights"], list(self.edges.values()), DRIVING["widths"])
+            heights, profiles, junctions, pieces, openings, adjustments, unsafe_segments = resolve_tunnel_clearance(
+                self.nodes, self.elevation["node_heights"], list(self.edges.values()), DRIVING["widths"],
+                set(self.elevation.get("node_quality", {})))
+            if adjustments:
+                warnings.warn(f"Estimated portal grades adjusted at {len(adjustments)} nodes; "
+                              "see elevation portal_height_adjustments", stacklevel=2)
+            if unsafe_segments:
+                warnings.warn(f"{len(unsafe_segments)} tunnel segments closed because clearance or grade cannot be fitted; "
+                              "see elevation clearance_closed_segments", stacklevel=2)
             self.elevation["node_heights"] = heights
             self.elevation["road_profiles"] = profiles
             self.elevation["road_junctions"] = junctions
             self.elevation["tunnel_profiles"] = pieces
+            self.elevation["tunnel_open_ranges"] = openings
+            self.elevation["portal_height_adjustments"] = adjustments
+            self.elevation["clearance_closed_segments"] = unsafe_segments
+        else:
+            unsafe_segments = {}
+        self.permanent_closures: set[Closure] = self.width_conflict_segments | set(unsafe_segments) | set(safety_segments)
+        self.document["clearance_closed_segments"] = sorted(unsafe_segments)
+        self.document["safety_closures"] = safety_segments
         self.document["driving"] = DRIVING
-        self.version += "-manual-3" + ("-tunnel-clearance-1" if self.elevation else "") + width_version
+        self.version += "-manual-3" + ("-tunnel-clearance-3" if self.elevation else "") + width_version + safety_version + "-segment-closures-1"
         self.document["version"] = self.version
         self.outgoing: dict[str, list[Edge]] = {}
         self.neighbors: dict[str, set[str]] = {}
@@ -214,6 +297,7 @@ class RoadMap:
         self.taxi_bays = build_taxi_bays(self, list(stand_features.values()))
         self.document["taxi_bays"] = self.taxi_bays
         self.bays_by_edge: dict[str, list[dict]] = {}
+        self.gas_bays_by_edge: dict[str, list[dict]] = {}
         for bay in self.taxi_bays:
             for edge_id in bay["edges"]:
                 self.bays_by_edge.setdefault(edge_id, []).append(bay)
@@ -226,10 +310,24 @@ class RoadMap:
         return next((bay for bay in self.bays_by_edge.get(edge.id, []) if point_in_bay(point, bay)), None)
 
     def surface(self, edge: Edge, point: Point, heading: float) -> dict:
-        return surface_pose(self.nodes, self.elevation["node_heights"] if self.elevation else None,
+        pose = surface_pose(self.nodes, self.elevation["node_heights"] if self.elevation else None,
                             edge, point, heading, self.elevation.get("road_profiles") if self.elevation else None,
                             self.elevation.get("road_junctions") if self.elevation else None,
                             self.elevation.get("tunnel_profiles") if self.elevation else None)
+        bays = [bay for bay in self.gas_bays_by_edge.get(edge.id, [])
+                if point_in_bay(point, bay) and bay["distance"] > bay["radius"]]
+        if not self.elevation or not bays:
+            return pose
+        bay = min(bays, key=lambda item: project(point, item["start"], item["point"])[1])
+        dx, dy = math.cos(bay["heading"]), math.sin(bay["heading"])
+        along = (point[0] - bay["start"][0]) * dx + (point[1] - bay["start"][1]) * dy
+        span = bay["distance"] - bay["radius"]
+        t = max(0.0, min(1.0, (along - bay["radius"]) / span))
+        grade = (1 - t) * pose["grade"]
+        if 0 < t < 1:
+            grade += (bay["height"] - pose["height"]) / span * math.cos(heading - bay["heading"])
+        return {"height": (1 - t) * pose["height"] + t * bay["height"],
+                "grade": grade, "pitch": math.atan(grade)}
 
     def speed_limit(
         self, edge: Edge, point: Point, heading: float,
@@ -247,7 +345,8 @@ class RoadMap:
         cosine, sine = math.cos(heading), math.sin(heading)
         edges = self.corridor_edges(point, previous)
         colliders = self.collider_segments(edges)
-        bays = {bay["id"]: bay for edge in edges for bay in self.bays_by_edge.get(edge.id, [])}
+        bays = {bay["id"]: bay for edge in edges
+                for bay in (*self.bays_by_edge.get(edge.id, []), *self.gas_bays_by_edge.get(edge.id, []))}
         left, top, right, bottom = self.bounds
 
         def world(x: float, y: float) -> Point:
@@ -385,13 +484,15 @@ class RoadMap:
     def corridor_match(
         self, point: Point, heading: float, previous: Edge,
         selected_exit: str | None = None, selected_junction: str | None = None,
-        *, check_body: bool = True, allowance: float = 0, closed: set[int] | None = None,
+        *, check_body: bool = True, allowance: float = 0, closed: set[Closure] | None = None,
     ) -> Match | None:
         if check_body and not self.body_fits(point, heading, previous, allowance=allowance):
             return None
         matches = []
+        gas_edges = {edge_id for bay in self.gas_bays_by_edge.get(previous.id, [])
+                     if point_in_bay(point, bay) for edge_id in bay["edges"]}
         for edge in self.corridor_edges(point, previous, selected_exit, selected_junction):
-            if closed and edge.way in closed:
+            if closed and closure_token(edge, closed) is not None:
                 continue
             if selected_junction is not None and edge.a == selected_junction and edge.id != selected_exit:
                 continue
@@ -400,18 +501,19 @@ class RoadMap:
                     and abs(self.surface(edge, point, heading)["height"]
                             - self.surface(previous, point, heading)["height"]) > .35):
                 continue
-            if distance <= self.radius(edge) + 1e-6 or self.bay_at(point, edge):
+            if (distance <= self.radius(edge) + 1e-6 or self.bay_at(point, edge)
+                    or any(point_in_bay(point, bay) for bay in self.gas_bays_by_edge.get(edge.id, []))):
                 score = distance + (1 - math.cos(heading - self.angle(edge))) * 0.15
                 match = Match(edge, nearest, distance, fraction, edge.wrongway)
                 if (edge.id == previous.id and edge.b == selected_junction and fraction < 1
                         and math.cos(heading - self.angle(edge)) > 0.35):
                     return match
-                matches.append((score, edge.id, match))
-        return min(matches, key=lambda m: (m[0], m[1]))[2] if matches else None
+                matches.append((edge.id not in gas_edges if gas_edges else False, score, edge.id, match))
+        return min(matches, key=lambda m: (m[0], m[1], m[2]))[3] if matches else None
 
-    def branches(self, incoming: Edge, closed: set[int]) -> list[Edge]:
+    def branches(self, incoming: Edge, closed: set[Closure]) -> list[Edge]:
         return [e for e in self.outgoing.get(incoming.b, [])
-                if e.b != incoming.a and e.way not in closed]
+                if e.b != incoming.a and closure_token(e, closed) is None]
 
     def branch_level(self, edge: Edge) -> tuple[str, str, str]:
         distance, seen = 0.0, {edge.a}
@@ -427,11 +529,11 @@ class RoadMap:
             edge = choices[0]
         return signature
 
-    def stacked_choice(self, incoming: Edge, closed: set[int]) -> bool:
+    def stacked_choice(self, incoming: Edge, closed: set[Closure]) -> bool:
         options = self.branches(incoming, closed)
         return len(options) >= 2 and len({self.branch_levels[e.id] for e in options}) > 1
 
-    def junction_choice(self, incoming: Edge, closed: set[int]) -> bool:
+    def junction_choice(self, incoming: Edge, closed: set[Closure]) -> bool:
         return len(self.branches(incoming, closed)) > 2 or self.stacked_choice(incoming, closed)
 
     def angle(self, edge: Edge) -> float:
@@ -458,9 +560,11 @@ class RoadMap:
         if reverse and len(self.neighbors.get(incoming.b, ())) > 1:
             return False
         for rule in self.node_rules.get(incoming.b, []):
-            if incoming.way != rule["from"]:
+            if incoming.way != rule["from"] or (rule.get("from_edge") and incoming.id != rule["from_edge"]):
                 continue
             matches = outgoing.way == rule["to"]
+            if rule.get("to_edge"):
+                matches = matches and outgoing.id == rule["to_edge"]
             if rule["from"] == rule["to"] and rule["rule"] == "no_u_turn":
                 matches = matches and reverse
             if rule["rule"].startswith("no_") and matches:
@@ -485,14 +589,14 @@ class RoadMap:
                         return False
         return True
 
-    def exits(self, incoming: Edge, history: tuple[int, ...], closed: set[int]) -> list[Edge]:
+    def exits(self, incoming: Edge, history: tuple[int, ...], closed: set[Closure]) -> list[Edge]:
         return [
             e for e in self.outgoing.get(incoming.b, [])
-            if e.way not in closed and self.legal(incoming, e, history)
+            if closure_token(e, closed) is None and self.legal(incoming, e, history)
         ]
 
-    def route(self, start: Edge, target: Edge, history: tuple[int, ...], closed: set[int], traffic: dict[int, float]) -> list[str] | None:
-        if target.way in closed:
+    def route(self, start: Edge, target: Edge, history: tuple[int, ...], closed: set[Closure], traffic: dict[int, float]) -> list[str] | None:
+        if closure_token(target, closed) is not None:
             return None
         if start.wrongway:
             # A wrong-way taxi has no legal exits ahead, so plan from turning around.

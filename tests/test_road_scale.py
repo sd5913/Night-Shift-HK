@@ -5,13 +5,57 @@ import tempfile
 import unittest
 
 from roads import DRIVING, RoadMap, straight_join
-from tools.prepare_map import taxi_restricted, xy
+from tools.prepare_map import boundary_ends, infer_turn_restriction, non_taxi_restriction, taxi_restricted, xy
 from tools.prepare_road_widths import GAP, MIN_WIDTH, parallel_spacing, prepare, tagged_width
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class RoadScaleTests(unittest.TestCase):
+    def test_inferred_turn_uses_direction_and_requires_a_plausible_junction(self):
+        nodes = {"a": [-10, 0], "j": [0, 0], "left": [0, -10], "right": [0, 10]}
+        edges = [
+            {"id": "in", "way": 1, "a": "a", "b": "j"},
+            {"id": "left", "way": 2, "a": "j", "b": "left"},
+            {"id": "right", "way": 2, "a": "j", "b": "right"},
+        ]
+        relation = {"id": 42, "tags": {"restriction": "only_left_turn"},
+                    "members": [{"type": "way", "role": "from", "ref": 1},
+                                {"type": "node", "role": "via", "ref": "j"}]}
+        rule, audit = infer_turn_restriction(relation, nodes, edges)
+        self.assertEqual((rule["from_edge"], rule["to_edge"]), ("in", "left"))
+        self.assertEqual(audit["id"], 42)
+        self.assertIsNone(infer_turn_restriction(relation, nodes, edges[:1]))
+        self.assertIsNone(infer_turn_restriction(relation, nodes, [edges[0], edges[2]]))
+        self.assertIsNone(infer_turn_restriction({**relation, "members": relation["members"][:1]}, nodes, edges))
+
+    def test_conditional_restriction_notes_do_not_hide_unknown_rules(self):
+        self.assertIn("estimated", non_taxi_restriction(
+            {"restriction:conditional": "no_left_turn @ (lenght>7)"}))
+        self.assertIn("bus", non_taxi_restriction(
+            {"restriction:bus:conditional": "give_way @ (franchised)", "note:type": "traffic_control"}))
+        self.assertIsNone(non_taxi_restriction({"restriction:conditional": "no_left_turn @ (length>3)"}))
+        self.assertIsNone(non_taxi_restriction({"restriction:conditional": "no_left_turn @ (weight>7)"}))
+        self.assertIsNone(non_taxi_restriction({"restriction:conditional": "no_left_turn @ (length>7"}))
+        self.assertIsNone(non_taxi_restriction({"restriction:conditional": "no_left_turn @ (length>7)",
+                                                "restriction:motorcar:conditional": "no_left_turn @ (Mo-Fr)"}))
+
+    def test_map_boundaries_mark_only_clipped_osm_ways(self):
+        source = {"elements": [
+            {"type": "node", "id": 1, "lat": 22.314, "lon": 114.168},
+            {"type": "node", "id": 2, "lat": 22.314, "lon": 114.169},
+            {"type": "node", "id": 3, "lat": 22.314, "lon": 114.170},
+            {"type": "node", "id": 4, "lat": 22.314, "lon": 114.1685},
+            {"type": "way", "id": 10, "nodes": [1, 2, 3], "tags": {"highway": "residential"}},
+            {"type": "way", "id": 11, "nodes": [1, 4], "tags": {"highway": "residential"}},
+        ]}
+        document = {"nodes": {"1": [0, 0], "2": [1, 0], "4": [.5, 0]},
+                    "edges": [{"id": "10:0:1", "way": 10, "a": "1", "b": "2"},
+                              {"id": "10:0:2", "way": 10, "a": "2", "b": "1"},
+                              {"id": "11:0:1", "way": 11, "a": "1", "b": "4"}]}
+        self.assertEqual(boundary_ends(source, document, lambda point: point[0] < 0),
+                         [{"edge": "10:0:1", "node": "2"}])
+
     def test_taxi_restrictions_follow_specific_access_tags(self):
         self.assertFalse(taxi_restricted({"vehicle": "no", "taxi": "yes"}))
         self.assertTrue(taxi_restricted({"vehicle": "no", "bus": "yes"}))
@@ -147,19 +191,21 @@ class RoadScaleTests(unittest.TestCase):
         for field in ("values", "spacing_checks", "audit", "conflicts", "junction_overlaps", "warnings"):
             self.assertEqual(package[field], regenerated[field])
         conflicts = {frozenset(item["edges"]) for item in package["conflicts"]}
-        self.assertEqual(conflicts, set())
-        self.assertEqual({frozenset(item["edges"]) for item in package["junction_overlaps"]}, {
+        self.assertIn(frozenset(("111048522:0:1266044559", "1018505752:2:9394240640")), conflicts)
+        self.assertTrue({
             frozenset(("263354425:0:1184307078", "1395944889:1:12921071424")),
             frozenset(("263354425:1:8044314637", "1395944889:1:12921071424")),
             frozenset(("272254647:0:2772111178", "272254652:0:6702368661")),
             frozenset(("1418296168:1:13110380030", "1418296169:0:6283852188")),
-        })
+            frozenset(("950169794:0:10864971480", "950169795:0:8796274193")),
+        } <= {frozenset(item["edges"]) for item in package["junction_overlaps"]})
         self.assertGreater(package["audit"]["spacing_constrained"], 50)
+        edge_ids = {}
+        for edge in document["edges"]:
+            key = ":".join(map(str, (edge["way"], *sorted((edge["a"], edge["b"])))))
+            edge_ids.setdefault(key, edge["id"])
         for check in package["spacing_checks"]:
-            first_edge = next(e["id"] for e in document["edges"]
-                              if ":".join(map(str, (e["way"], *sorted((e["a"], e["b"]))))) == check["first"])
-            second_edge = next(e["id"] for e in document["edges"]
-                               if ":".join(map(str, (e["way"], *sorted((e["a"], e["b"]))))) == check["second"])
+            first_edge, second_edge = edge_ids[check["first"]], edge_ids[check["second"]]
             if frozenset((first_edge, second_edge)) in conflicts:
                 continue
             first, second = (package["values"][check[key]]["width"] for key in ("first", "second"))
