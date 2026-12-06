@@ -1,5 +1,5 @@
 # Night Shift HK
-![image](night-shift-hk_thumbnail.png)
+![image](night-shift-hk_thumbnail_ori.png)
 Night Shift HK is a single-player taxi game for the browser. It uses a locally
 packaged map of Kowloon, including Mong Kok, Yau Ma Tei and more of the expanded
 district. The player drives manually, accepts dispatch orders or street hails,
