@@ -13,7 +13,7 @@ Game Demo(Only MongKok and less features): https://night-shift-hk.onrender.com/
 
 ## Quick start
 
-One click run command package available in Release.
+One-click run command and full version package available in Release.
 
 Python 3.11 or newer is required.
 
