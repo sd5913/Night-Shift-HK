@@ -1,5 +1,5 @@
-import { Map3DView } from "./map3d.mjs?v=gas-forecourts-1";
-import { MapView } from "./map.mjs?v=gas-forecourts-1";
+import { Map3DView } from "./map3d.mjs?v=tunnel-local-fade-1";
+import { MapView } from "./map.mjs?v=destination-labels-1";
 import { SpatialGrid, pointBounds } from "./spatial-grid.mjs";
 
 let view;

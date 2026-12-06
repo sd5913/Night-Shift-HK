@@ -537,9 +537,25 @@ class GameTests(unittest.TestCase):
                     edge = match.edge
                 self.session.edge, self.session.point = edge.id, station.point
                 self.assertTrue(self.game.garage_valid(self.session))
-                if math.dist(bay["start"], station.point) > 4:
+                if not self.game.in_gas_station_area(bay["start"], station):
                     self.session.edge, self.session.point = station.edge, bay["start"]
                     self.assertFalse(self.game.stop_valid(self.session, station))
+
+    def test_station_service_on_mapped_forecourt_road(self):
+        station = self.game.stops["fuel-1568673944"]
+        self.session.point = (3717.035325097084, -823.703156451865)
+        self.session.edge = "824173841:1:7695093834"
+        self.session.speed = 0
+        self.session.phase, self.session.boarding = "available", None
+        self.session.fuel, self.session.money = 60, 1000
+        state = self.game.snapshot(self.session)
+        self.assertTrue(state["gas_station_ready"])
+        self.assertTrue(state["garage_ready"])
+        self.assertEqual(self.cmd("refuel")["fuel"], 100)
+        self.session.phase = "onboard"
+        with self.assertRaisesRegex(RuleError, "passenger"):
+            self.cmd("upgrade", kind="engine")
+        self.assertTrue(self.game.stop_valid(self.session, station))
 
     def test_station_service_rejects_passengers_but_allows_pending_pickup(self):
         station = next(stop for stop in self.game.gas_stations

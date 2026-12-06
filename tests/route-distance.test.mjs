@@ -18,6 +18,12 @@ test("route distance uses partial start and end edges and full intermediate road
     { edge: "ab", point: [80, 0] }) - 55) < 1e-8);
 });
 
+test("route distance decreases after the taxi advances onto the next road", () => {
+  const stop = { edge: "cd", point: [130, 50] };
+  assert.equal(routeDistance(["ab", "bc", "cd"], roads, { x: 60, y: 0 }, stop), 120);
+  assert.equal(routeDistance(["bc", "cd"], roads, { x: 100, y: 20 }, stop), 60);
+});
+
 test("route distance is unavailable without a usable route to the stop", () => {
   const stop = { edge: "ab", point: [10, 0] };
   assert.equal(routeDistance(null, roads, { x: 50, y: 0 }, stop), null);

@@ -8,7 +8,7 @@ test("generated gas driveway connects the actual station to the road", async ({ 
       fetch("/api/map?stream=true").then(response => response.json()),
       fetch("/api/stops").then(response => response.json()),
       import("/physics.mjs?v=gas-forecourts-1"),
-      import("/map3d.mjs?v=gas-forecourts-1"),
+      import("/map3d.mjs?v=tunnel-local-fade-1"),
       import("/vendor/three/three.module.min.js"),
     ]);
     const bay = data.gas_bays.find(item => item.distance > 15 && item.distance < 30);
@@ -45,7 +45,7 @@ test("gas icons mark the actual service point in 2D and 3D", async ({ page }) =>
   await page.goto("/");
   const result = await page.evaluate(async () => {
     const [{ MapView }, { Map3DView }, THREE] = await Promise.all([
-      import("/map.mjs?v=gas-forecourts-1"), import("/map3d.mjs?v=gas-forecourts-1"),
+      import("/map.mjs?v=destination-labels-1"), import("/map3d.mjs?v=tunnel-local-fade-1"),
       import("/vendor/three/three.module.min.js"),
     ]);
     const stop = { id: "fuel-test", kind: "fuel", point: [20, 10], map_point: [80, 60], edge: "road" };
@@ -89,7 +89,7 @@ test("gas driveway opens the lower building without removing upper floors", asyn
   await page.goto("/");
   const result = await page.evaluate(async () => {
     const [{ Map3DView }, THREE] = await Promise.all([
-      import("/map3d.mjs?v=gas-forecourts-1"), import("/vendor/three/three.module.min.js"),
+      import("/map3d.mjs?v=tunnel-local-fade-1"), import("/vendor/three/three.module.min.js"),
     ]);
     const edge = { id: "road", a: "a", b: "b" };
     const bay = { id: "fuel", edge: "road", point: [0, 0],
@@ -125,7 +125,7 @@ test("gas driveway opens the lower building without removing upper floors", asyn
 test("taxi markers retain readable map and minimap sizes across zoom levels", async ({ page }) => {
   await page.goto("/");
   const sizes = await page.evaluate(async () => {
-    const { MapView, TAXI_ICON_MIN_LENGTH } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView, TAXI_ICON_MIN_LENGTH } = await import("/map.mjs?v=destination-labels-1");
     const data = {
       bounds: [-100, -100, 100, 100], nodes: {}, edges: [], backdrop: [],
       driving: { taxi_length: 4.7, taxi_width: 1.7 },
@@ -171,7 +171,7 @@ test("map popup keeps 3D driving live and supports keyboard, wheel zoom and drag
   await expect(page.locator("#view-mode")).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator("#map-3d")).toBeVisible();
   const before = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView } = await import("/map.mjs?v=destination-labels-1");
     const original = MapView.prototype.render;
     window.mapPopupProbe = { original, frames: 0 };
     MapView.prototype.render = function (car, state, ...args) {
@@ -229,7 +229,7 @@ test("map popup keeps 3D driving live and supports keyboard, wheel zoom and drag
     await expect(page.locator("#map-3d")).toBeVisible();
   } finally {
     await page.evaluate(async () => {
-      const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+      const { MapView } = await import("/map.mjs?v=destination-labels-1");
       MapView.prototype.render = window.mapPopupProbe.original;
       delete window.mapPopupProbe;
     });

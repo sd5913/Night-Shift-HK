@@ -5,7 +5,7 @@ test("the Langham Place stand has a usable extra lane with queued taxi models", 
   const result = await page.evaluate(async () => {
     const data = await (await fetch("/api/map")).json();
     const state = await (await fetch("/api/sessions", { method: "POST" })).json();
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const { RoadNetwork, project } = await import("/physics.mjs");
     const { SpatialGrid } = await import("/spatial-grid.mjs");
     const THREE = await import("/vendor/three/three.module.min.js");
@@ -35,7 +35,7 @@ test("the Langham Place stand has a usable extra lane with queued taxi models", 
 test("taxi bays open the curb and place their surface and sign at the mapped bay", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const { SpatialGrid } = await import("/spatial-grid.mjs");
     const THREE = await import("/vendor/three/three.module.min.js");
     const edge = { id: "road", way: 1, a: "a", b: "b", kind: "residential" };
@@ -75,7 +75,7 @@ test("taxi bays open the curb and place their surface and sign at the mapped bay
 test("queue taxi models move smoothly and reuse their pool", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const THREE = await import("/vendor/three/three.module.min.js");
     const edge = { id: "road", a: "a", b: "b" };
     const view = Object.assign(Object.create(Map3DView.prototype), {
@@ -100,7 +100,7 @@ test("queue taxi models move smoothly and reuse their pool", async ({ page }) =>
 test("the 2D map draws queue taxis without traffic", async ({ page }) => {
   await page.goto("/");
   const pixel = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView } = await import("/map.mjs?v=destination-labels-1");
     const canvas = document.createElement("canvas"), ratio = Math.max(2, devicePixelRatio || 1);
     canvas.width = canvas.height = 200 * ratio;
     const view = Object.assign(Object.create(MapView.prototype), {
@@ -121,7 +121,7 @@ test("stand passenger groups appear in both views and use their NPC taxi's road 
   await page.goto("/");
   const result = await page.evaluate(async () => {
     const [{ Map3DView }, { MapView }, THREE] = await Promise.all([
-      import("/map3d.mjs?v=gas-forecourts-1"), import("/map.mjs?v=gas-forecourts-1"),
+      import("/map3d.mjs?v=tunnel-local-fade-1"), import("/map.mjs?v=destination-labels-1"),
       import("/vendor/three/three.module.min.js"),
     ]);
     const edge = { id: "stand-road", a: "a", b: "b" };

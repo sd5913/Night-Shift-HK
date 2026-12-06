@@ -17,6 +17,10 @@ export const TRANSPORT_STYLES = {
   bus: { color: "#3988c2", label: "B", sign: "BUS" },
 };
 const MAP_LABEL_PRIORITY = { estate: 0, carpark: 1, hotel: 2, block: 3 };
+const OVERVIEW_LABEL_PRIORITY = {
+  suburb: 0, neighbourhood: 1, quarter: 1,
+  "tourism=attraction": 2, "tourism=museum": 2, "shop=mall": 3, "railway=station": 4,
+};
 
 function pointInPolygon(point, polygon) {
   let inside = false;
@@ -161,6 +165,11 @@ export class MapView {
       this.mapLabelIndex = this.data.mapLabels?.length
         ? new SpatialGrid(this.data.mapLabels, label => pointBounds([label.point])) : null;
     }
+    if (this.indexedOverviewLabels !== this.data.overviewLabels) {
+      this.indexedOverviewLabels = this.data.overviewLabels;
+      this.overviewLabelIndex = this.data.overviewLabels?.length
+        ? new SpatialGrid(this.data.overviewLabels, label => pointBounds([label.point])) : null;
+    }
     if (this.data.transport && this.indexedTransport !== this.data.transport) {
       this.indexedTransport = this.data.transport;
       const bays = new Map((this.data.taxi_bays ?? []).map(bay => [bay.id, bay]));
@@ -264,7 +273,7 @@ export class MapView {
   }
   drawMapLabels(c, bounds, scale) {
     const zoom = scale / this.ratio;
-    if ((this.compact && !this.interactive) || zoom < .55 || !this.mapLabelIndex) return;
+    if ((this.compact && !this.interactive) || (this.labelZoom ?? zoom) <= .9 || !this.mapLabelIndex) return;
     const labels = this.mapLabelIndex.query(bounds)
       .filter(label => label.kind !== "block" || zoom >= 1.45)
       .sort((a, b) => MAP_LABEL_PRIORITY[a.kind] - MAP_LABEL_PRIORITY[b.kind]);
@@ -284,6 +293,32 @@ export class MapView {
       c.strokeStyle = "#15282b"; c.lineWidth = 2;
       c.strokeText(text, x, y); c.fillText(text, x, y);
     }
+  }
+  drawOverviewLabels(c, bounds, zoom) {
+    if (zoom > .9 || !this.overviewLabelIndex) return;
+    const labels = this.overviewLabelIndex.query(bounds)
+      .filter(({ point: [x, y] }) => x >= bounds[0] && x <= bounds[2] && y >= bounds[1] && y <= bounds[3])
+      .sort((a, b) => OVERVIEW_LABEL_PRIORITY[a.kind ?? a.category] - OVERVIEW_LABEL_PRIORITY[b.kind ?? b.category]
+        || a.id.localeCompare(b.id));
+    const occupied = [];
+    c.save();
+    c.textAlign = "center"; c.textBaseline = "middle";
+    for (const label of labels) {
+      const text = this.lang === "zh" ? label.zh : label.name;
+      if (!text) continue;
+      const district = label.kind != null;
+      c.font = `${district ? "bold " : ""}${(district ? 12 : 10) / zoom}px system-ui`;
+      const [x, y] = label.point, halfWidth = c.measureText(text).width / 2 + 5 / zoom;
+      const halfHeight = (district ? 10 : 9) / zoom;
+      const box = [x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight];
+      if (occupied.some(other => box[0] < other[2] && box[2] > other[0]
+          && box[1] < other[3] && box[3] > other[1])) continue;
+      occupied.push(box);
+      c.fillStyle = district ? "#f5d992" : "#e1ece2";
+      c.strokeStyle = "#15282b"; c.lineWidth = 3 / zoom;
+      c.strokeText(text, x, y); c.fillText(text, x, y);
+    }
+    c.restore();
   }
   roadPath(c, e) {
     c.moveTo(...this.data.nodes[e.a]); c.lineTo(...this.data.nodes[e.b]);
@@ -354,7 +389,7 @@ export class MapView {
     c.restore();
   }
   drawTiles(c, bounds, zoom) {
-    const revision = `${this.stream?.revision ?? 0}:${this.lang ?? "en"}`;
+    const revision = `${this.stream?.revision ?? 0}:${this.lang ?? "en"}:${zoom <= .9}`;
     const rasterScale = 2 ** (Math.round(Math.log2(zoom * this.ratio) * 2) / 2);
     const span = MAP_TILE_PIXELS / rasterScale, gutter = 2 / rasterScale;
     const scales = [...new Set([...this.tileCache.keys()].map(key => Number(key.split(":")[0])))];
@@ -385,6 +420,7 @@ export class MapView {
       if ((!tile || tile.revision !== revision) && budget > 0) {
         const painter = Object.create(this);
         painter.backdrop = document.createElement("canvas");
+        painter.labelZoom = zoom;
         painter.buildBackdrop([x * span - gutter, y * span - gutter,
           (x + 1) * span + gutter, (y + 1) * span + gutter], rasterScale);
         tile = { canvas: painter.backdrop, revision };
@@ -439,6 +475,7 @@ export class MapView {
     }
     if (visibleRight > visibleLeft && visibleBottom > visibleTop) {
       this.drawTiles(c, [visibleLeft, visibleTop, visibleRight, visibleBottom], zoom);
+      this.drawOverviewLabels(c, [visibleLeft, visibleTop, visibleRight, visibleBottom], zoom);
       this.drawTransport(c, [visibleLeft, visibleTop, visibleRight, visibleBottom], zoom);
     }
     c.lineWidth = 1 / zoom; c.strokeStyle = "#f5c65a55"; c.setLineDash([6 / zoom, 5 / zoom]);
@@ -543,7 +580,9 @@ export class MapView {
         c.beginPath(); c.arc(x, y, 7 / zoom, 0, Math.PI * 2); c.fill(); c.stroke();
         c.font = `${11 / zoom}px system-ui`; c.textAlign = "center"; c.fillStyle = "#e1ece2";
         c.strokeStyle = "#15282b"; c.lineWidth = 4 / zoom;
-        const label = lang === "zh" ? stop.zh : stop.name;
+        const label = (active && state.phase === "onboard"
+          && state[lang === "zh" ? "destination_zh" : "destination_name"])
+          || (lang === "zh" ? stop.zh : stop.name);
         c.strokeText(label, x, y - 28 / zoom); c.fillText(label, x, y - 28 / zoom);
       }
     }

@@ -1,5 +1,5 @@
 import { stepCar, RoadNetwork } from "./physics.mjs?v=gas-forecourts-1";
-import { MapView } from "./map.mjs?v=gas-forecourts-1";
+import { MapView } from "./map.mjs?v=destination-labels-1";
 import { en, zh } from "./i18n.mjs?v=gas-service-1";
 import { describeTraits, describeCharges } from "./citizens.mjs?v=pedestrian-network-1";
 import { JunctionInput, junctionDirection, junctionShortcuts } from "./junction-input.mjs?v=junction-hud-1";
@@ -584,7 +584,8 @@ function renderOrders(id, orders, accepted = false) {
     text(".order-traits", describeTraits(order.traits, lang === "zh" ? zh : en));
     text(".order-extras", describeCharges(order.fare_breakdown, order.traits, lang === "zh" ? zh : en));
     text(".order-pickup", `${t("pickup")}: ${name(order.pickup)}`);
-    text(".order-destination", `${t("destination")}: ${name(order.destination)}`);
+    const destinationName = order[lang === "zh" ? "destination_zh" : "destination_name"] || name(order.destination);
+    text(".order-destination", `${t("destination")}: ${destinationName}`);
     text(".order-fare", `${t("estimatedFare")} · HK$ ${order.fare.toFixed(1)}`);
     const found = stops.find(stop => stop.id === order.pickup);
     const pickup = found && order.pickup_point ? { ...found, point: order.pickup_point } : found;
@@ -625,7 +626,8 @@ function updateTripPanel() {
   const point = pickup ? state.pickup_point : state.destination_point;
   const stop = found && point ? { ...found, point } : found;
   $("trip-label").textContent = t(pickup ? "pickup" : "destination");
-  $("trip-name").textContent = stop ? stop[lang === "zh" ? "zh" : "name"] : t("destinationHidden");
+  $("trip-name").textContent = (!pickup && state[lang === "zh" ? "destination_zh" : "destination_name"])
+    || (stop ? stop[lang === "zh" ? "zh" : "name"] : t("destinationHidden"));
   const distance = routeDistance(state.route, roads, { x: state.x, y: state.y }, stop);
   $("trip-distance").textContent = distance === null ? t("routeDistanceUnavailable")
     : `${t("routeDistance")} · ${formatRouteDistance(distance)}`;
@@ -650,7 +652,9 @@ function updateUI() {
   $("avatar").textContent = lang === "zh" ? passenger.zh.slice(-1) : passenger.name[0];
   for (const [element, key] of [["pickup-name", state.pickup], ["destination-name", state.destination]]) {
     const stop = stops.find(s => s.id === key);
-    $(element).textContent = stop ? (lang === "zh" ? stop.zh : stop.name) : t("destinationHidden");
+    $(element).textContent = (element === "destination-name"
+      && state[lang === "zh" ? "destination_zh" : "destination_name"])
+      || (stop ? (lang === "zh" ? stop.zh : stop.name) : t("destinationHidden"));
   }
   const extras = state.extra_fare ?? 0;
   const messages = lang === "zh" ? zh : en;
@@ -811,7 +815,7 @@ async function toggleView() {
   await new Promise(resolve => requestAnimationFrame(resolve));
   try {
     if (!map3d) {
-      const { Map3DView } = await import("./map3d.mjs?v=gas-forecourts-1");
+      const { Map3DView } = await import("./map3d.mjs?v=tunnel-local-fade-1");
       let roadCache = null;
       if (mapData.visualChunks && mapData.elevation) {
         const response = await fetch("/api/road-geometry");
@@ -1262,6 +1266,7 @@ try {
     fetchJSON("/api/map?stream=true"), fetchJSON("/api/stops"), fetchJSON("/api/places"),
   ]);
   mapData.mapLabels = places.map_labels;
+  mapData.overviewLabels = [...places.district_labels, ...places.overview_landmarks];
   mapStream = visualStream(mapData, {
     onError: error => {
       console.error("Visual map streaming failed", error);

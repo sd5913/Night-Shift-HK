@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from roads import Closure, DRIVING, Edge, Point, RoadMap, closure_token, project, segment_key, sorted_closures
 from elevation import terrain_height
-from pedestrians import CITIZEN_CELL_SIZE, Sidewalks, advance_walk, path_distance, path_pose, segment_distance
+from pedestrians import CITIZEN_CELL_SIZE, Sidewalks, advance_walk, inside, path_distance, path_pose, segment_distance
 from spatial import spatial_keys
 from passenger_profiles import PassengerTraits, generate_passenger
 from taxi_bays import TaxiQueue, DEPARTURE_SECONDS, QUEUE_SPACING, point_in_bay, taxi_overlap
@@ -41,6 +41,8 @@ MAPPED_STOP_CLEARANCE = 10
 
 logger = logging.getLogger(__name__)
 FUEL_STATIONS_FILE = Path(__file__).resolve().parent / "data" / "facility-source.osm.json"
+MAP_SOURCE_FILE = Path(__file__).resolve().parent / "data" / "source.osm.json"
+DISTRICT_BOUNDARIES_FILE = Path(__file__).resolve().parent / "data" / "district-boundaries.geojson"
 
 ROAD_POPULARITY = {
     "primary": 1.6,
@@ -123,6 +125,8 @@ class Order:
     route: list[str] | None = None
     route_key: tuple | None = None
     members: list[StandPassenger] = field(default_factory=list)
+    destination_name: str = ""
+    destination_zh: str = ""
 
     @property
     def charges(self) -> dict:
@@ -190,6 +194,8 @@ class Session:
     phase: str = "available"
     pickup: str = ""
     destination: str = ""
+    destination_name: str = ""
+    destination_zh: str = ""
     pickup_point: Point | None = None
     destination_point: Point | None = None
     passenger: dict[str, str] = field(init=False)
@@ -297,6 +303,23 @@ class Game:
             points = (roads.nodes[edge.a], roads.nodes[edge.b])
             for cell in spatial_keys(points):
                 self.street_edge_cells.setdefault(cell, []).append(index)
+        self.named_road_edges = [
+            edge for edge in roads.edges.values()
+            if not edge.wrongway and edge.name and edge.name != "Local road"
+            and edge.layer == "0" and edge.bridge == "no" and edge.tunnel == "no"
+        ]
+        self.named_road_cells: dict[tuple[int, int], list[int]] = {}
+        for index, edge in enumerate(self.named_road_edges):
+            for cell in spatial_keys((roads.nodes[edge.a], roads.nodes[edge.b])):
+                self.named_road_cells.setdefault(cell, []).append(index)
+        boundaries = json.loads(DISTRICT_BOUNDARIES_FILE.read_text(encoding="utf-8"))
+        self.district_boundaries = []
+        for feature in boundaries["features"]:
+            for polygon in feature["geometry"]["coordinates"]:
+                outer = polygon[0]
+                bounds = (min(p[0] for p in outer), min(p[1] for p in outer),
+                          max(p[0] for p in outer), max(p[1] for p in outer))
+                self.district_boundaries.append((bounds, polygon, feature["properties"]))
         anchors = [
             ("market", "Near Yau Ma Tei market", "油麻地街市附近", 22.3102, 114.1702),
             ("temple", "Near Temple Street", "廟街附近", 22.3075, 114.1703),
@@ -336,9 +359,17 @@ class Game:
         self.depot = self.stops["depot"]
         origin_lat, origin_lon = roads.document["origin"]
         self.gas_stations = []
+        self.gas_station_areas = {}
         roads.gas_bays_by_edge.clear()
         gas_bays = []
         facility_source = json.loads(FUEL_STATIONS_FILE.read_text(encoding="utf-8"))
+        fuel_nodes = {node for element in facility_source["elements"]
+                      if element["type"] == "way" and element.get("tags", {}).get("amenity") == "fuel"
+                      for node in element["nodes"]}
+        map_source = json.loads(MAP_SOURCE_FILE.read_text(encoding="utf-8"))
+        fuel_node_locations = {element["id"]: element for element in map_source["elements"]
+                               if element["type"] == "node" and element["id"] in fuel_nodes}
+        del map_source
         for element in facility_source["elements"]:
             tags = element.get("tags", {})
             if tags.get("amenity") != "fuel":
@@ -373,6 +404,24 @@ class Game:
                        [end[0] + dy * 6, end[1] - dx * 6],
                        [start[0] + dy * 6, start[1] - dx * 6]]
             station_id = f"fuel-{element['id']}"
+            forecourt_start = (anchor[0] - dx * 5, anchor[1] - dy * 5)
+            areas = [[[forecourt_start[0] - dy * 6, forecourt_start[1] + dx * 6],
+                      [end[0] - dy * 6, end[1] + dx * 6],
+                      [end[0] + dy * 6, end[1] - dx * 6],
+                      [forecourt_start[0] + dy * 6, forecourt_start[1] - dx * 6]]]
+            if element["type"] == "way":
+                node_ids = element["nodes"]
+                if len(node_ids) >= 4 and node_ids[0] == node_ids[-1] and all(
+                    node in fuel_node_locations for node in node_ids
+                ):
+                    areas.append([
+                        [(fuel_node_locations[node]["lon"] - origin_lon) * 111_320 * math.cos(math.radians(origin_lat)),
+                         (origin_lat - fuel_node_locations[node]["lat"]) * 111_320]
+                        for node in node_ids[:-1]
+                    ])
+                else:
+                    logger.warning("Gas station %s has no complete mapped footprint; using estimated forecourt", station_id)
+            self.gas_station_areas[station_id] = areas
             edge_ids = [candidate.id for candidate in roads.outgoing.get(edge.a, [])
                         + roads.outgoing.get(edge.b, [])
                         if candidate.way == edge.way and {candidate.a, candidate.b} == {edge.a, edge.b}]
@@ -519,6 +568,47 @@ class Game:
 
     def road_popularity(self, edge: Edge) -> float:
         return ROAD_POPULARITY.get(edge.kind, 1.0)
+
+    def destination_description(self, stop: Stop, point: Point) -> tuple[str, str]:
+        edge = self.roads.edges[stop.edge]
+        road = edge
+        nearby = road.name == "Local road"
+        if nearby and self.named_road_edges:
+            for radius in (100, 200, 400, 800, 1600):
+                candidates = {
+                    index for cell in spatial_keys((point,), radius)
+                    for index in self.named_road_cells.get(cell, ())
+                }
+                nearest = min(
+                    ((project(point, self.roads.nodes[candidate.a], self.roads.nodes[candidate.b])[1], index)
+                     for index in candidates for candidate in (self.named_road_edges[index],)),
+                    default=None,
+                )
+                if nearest and nearest[0] <= radius:
+                    road = self.named_road_edges[nearest[1]]
+                    break
+            else:
+                road = min(self.named_road_edges, key=lambda candidate:
+                           project(point, self.roads.nodes[candidate.a], self.roads.nodes[candidate.b])[1])
+
+        road_en = f"Near {road.name}" if nearby and road is not edge else road.name
+        road_zh = f"{road.zh}附近" if nearby and road is not edge else road.zh
+        names = [[], []]
+        if not stop.id.startswith("street-"):
+            names[0].append(stop.name)
+            names[1].append(stop.zh)
+        names[0].append(road_en)
+        names[1].append(road_zh)
+        lat, lon = self.roads.document["origin"]
+        location = (lon + point[0] / (111_320 * math.cos(math.radians(lat))),
+                    lat - point[1] / 111_320)
+        for (left, top, right, bottom), polygon, properties in self.district_boundaries:
+            if (left <= location[0] <= right and top <= location[1] <= bottom
+                    and inside(location, polygon[0]) and not any(inside(location, ring) for ring in polygon[1:])):
+                names[0].append(properties["NAME_EN"])
+                names[1].append(properties["NAME_TC"])
+                break
+        return " · ".join(names[0]), " · ".join(names[1])
 
     def nearest_road_stop(
         self, location: Point, radius: float
@@ -728,6 +818,7 @@ class Game:
                         )
                     )
                 traits = PassengerTraits.generate(session.rng)
+                destination_name, destination_zh = self.destination_description(destination, destination_point)
                 return Order(
                     uuid4().hex,
                     origin.id,
@@ -743,6 +834,8 @@ class Game:
                     destination_point=destination_point,
                     customer_point=customer_point,
                     traits=traits,
+                    destination_name=destination_name,
+                    destination_zh=destination_zh,
                 )
         raise NoReachableTrip(
             "No reachable passenger trip. Clear the closure or return to the depot."
@@ -763,6 +856,7 @@ class Game:
         self, session: Session, order: Order, phase: str, dialogue: str
     ) -> None:
         session.pickup, session.destination = order.pickup, order.destination
+        session.destination_name, session.destination_zh = order.destination_name, order.destination_zh
         session.pickup_point, session.destination_point = (
             order.pickup_point,
             order.destination_point,
@@ -1380,9 +1474,9 @@ class Game:
         current = self.roads.edges[session.edge]
         if stop.id.startswith("fuel-"):
             return (abs(session.speed) <= 0.6
-                    and math.dist(session.point, stop.point) <= 4
-                    and any(bay["id"] == stop.id and point_in_bay(session.point, bay)
-                            for bay in self.roads.gas_bays_by_edge.get(current.id, [])))
+                    and current.layer == "0" and current.bridge == "no"
+                    and current.tunnel in {"no", "building_passage"}
+                    and self.in_gas_station_area(session.point, stop))
         bay = self.roads.bay_at(session.point, current)
         pickup_bay = (
             self.taxi_bays.get(stop.id)
@@ -1423,8 +1517,13 @@ class Game:
     def nearby_gas_stations(self, session: Session) -> list[Stop]:
         return [
             stop for stop in self.gas_stations
-            if math.dist(session.point, stop.point) <= 13
+            if math.dist(session.point, stop.point) <= 13 or self.in_gas_station_area(session.point, stop)
         ]
+
+    def in_gas_station_area(self, point: Point, stop: Stop) -> bool:
+        return any(inside(point, area) or any(
+            project(point, a, b)[1] <= 1e-6 for a, b in zip(area, area[1:] + area[:1]) if a != b
+        ) for area in self.gas_station_areas[stop.id])
 
     @staticmethod
     def has_passenger(session: Session) -> bool:
@@ -1945,6 +2044,8 @@ class Game:
                 "id": order.id,
                 "pickup": order.pickup,
                 "destination": order.destination,
+                "destination_name": order.destination_name,
+                "destination_zh": order.destination_zh,
                 "pickup_point": order.pickup_point,
                 "destination_point": order.destination_point,
                 "passenger": order.passenger.copy(),
@@ -1954,11 +2055,7 @@ class Game:
                 "fare_breakdown": order.charges,
                 "passengers": [member.data() for member in order.members],
                 "source": order.source,
-                "pickup_route": (
-                    order.route
-                    if order.route_key is not None
-                    else self.plan(session, self.stops[order.pickup].edge, order)
-                ),
+                "pickup_route": self.plan(session, self.stops[order.pickup].edge, order),
                 "distance": round(
                     math.dist(
                         session.point,
@@ -2018,6 +2115,14 @@ class Game:
                 and session.order
                 and session.order.source == "street"
                 else session.destination_point
+            ),
+            "destination_name": (
+                "" if session.phase == "boarding" and session.order and session.order.source == "street"
+                else session.destination_name
+            ),
+            "destination_zh": (
+                "" if session.phase == "boarding" and session.order and session.order.source == "street"
+                else session.destination_zh
             ),
             "customer": (
                 session.order.customer_point

@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 test("terrain strips preserve every mip pixel without synchronous WebGL queries", async ({ page }) => {
   await page.goto("/data-license.html");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const THREE = await import("/vendor/three/three.module.min.js");
     const renderer = new THREE.WebGLRenderer(), gl = renderer.getContext();
     const levels = [];
@@ -72,7 +72,7 @@ test("terrain strips preserve every mip pixel without synchronous WebGL queries"
       renderer.dispose(); renderer.forceContextLoss();
     }
   });
-  expect(result).toEqual({ queries: 0, copies: 12, identical: true, painted: true, error: 0, swapped: true });
+  expect(result).toEqual({ queries: 0, copies: 3, identical: true, painted: true, error: 0, swapped: true });
 });
 
 test("advertisement atlas renders chipped signs and shared animation through building fades", async ({ page }) => {
@@ -81,7 +81,7 @@ test("advertisement atlas renders chipped signs and shared animation through bui
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const { advertTexture, appendAdvertSign } = await import("/advertisement-signs.mjs?v=advert-face-wear-1");
     const THREE = await import("/vendor/three/three.module.min.js");
     const renderer = new THREE.WebGLRenderer();
@@ -215,7 +215,7 @@ test("3D chase camera follows the taxi evenly when render start time jitters", a
   await page.locator("#start").click();
   await expect(page.locator("#map-3d")).toBeVisible({ timeout: 30000 });
   await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const render = Map3DView.prototype.render;
     let frame = 0;
     window.cameraSamples = [];

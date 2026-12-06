@@ -992,6 +992,8 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(response["passenger"], passenger)
         self.assertEqual(response["phase"], "boarding")
         self.assertEqual(response["destination"], "")
+        self.assertEqual(response["destination_name"], "")
+        self.assertEqual(response["destination_zh"], "")
         self.assertIsNone(response["destination_point"])
         self.assertIsNone(response["route"])
         self.assertEqual(response["order_source"], "street")
@@ -1007,6 +1009,8 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(state["phase"], "onboard")
         self.assertEqual(state["passenger"], passenger)
         self.assertTrue(state["destination"])
+        self.assertEqual(state["destination_name"], self.session.order.destination_name)
+        self.assertEqual(state["destination_zh"], self.session.order.destination_zh)
         self.assertEqual(state["destination_point"], self.session.order.destination_point)
         self.assertIsNone(state["boarding"])
 

@@ -317,7 +317,7 @@ test("official building reference supports the roundabout within the 10% frame-t
 test("layer-only OSM roads build an elevated deck instead of a ground road", async ({ page }) => {
   await page.goto("/");
   const tile = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const edge = { id: "layer-one", a: "a", b: "b", way: 1, kind: "primary", width: 10,
       layer: "1", bridge: "no", tunnel: "no", oneway: true };
     const tiles = [];
@@ -345,7 +345,7 @@ test("Olympian Park renders above the restored station road without hiding the t
     document.querySelector("#welcome").close();
     const data = await (await fetch("/api/map")).json();
     const stops = await (await fetch("/api/stops")).json();
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const { surfacePose } = await import("/elevation.mjs?v=gas-forecourts-1");
     const canvas = document.createElement("canvas");
     canvas.id = "park-check";
@@ -387,7 +387,7 @@ test("Nathan Road stays drivable beneath the Gascoigne flyover", async ({ page }
     const data = await (await fetch("/api/map")).json();
     const { RoadNetwork } = await import("/physics.mjs?v=tunnel-clearance-1");
     const { surfacePose } = await import("/elevation.mjs?v=gas-forecourts-1");
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const roads = new RoadNetwork(data);
     const previous = roads.edges.get("436371172:1:9891388476");
     const following = roads.edges.get("987256904:0:5057028185");
@@ -436,13 +436,237 @@ test("Nathan Road stays drivable beneath the Gascoigne flyover", async ({ page }
   expect(result.lowerDeck).toBeGreaterThan(0);
 });
 
+test("tunnel terrain locally reveals the taxi and road after entering and restores on exit", async ({ page }) => {
+  await page.goto("/data-license.html");
+  const samples = await page.evaluate(async () => {
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
+    const THREE = await import("/vendor/three/three.module.min.js");
+    const tunnel = { id: "tunnel", a: "a", b: "b", tunnel: "yes", kind: "service" };
+    const surface = { ...tunnel, id: "surface", tunnel: "no" };
+    const nodes = { a: [-10, 0], b: [10, 0] };
+    const elevation = { node_heights: { a: 0, b: 0 }, road_profiles: {}, road_junctions: {},
+      terrain: { origin: [-100, -100], spacing: 200, width: 2, height: 2, values: [5, 5, 5, 5] } };
+    const renderer = new THREE.WebGLRenderer();
+    const view = Object.assign(Object.create(Map3DView.prototype), {
+      data: { bounds: [-100, -100, 100, 100], nodes, edges: [], backdrop: [], driving: { widths: {} } },
+      nodes, elevation, edges: new Map([[tunnel.id, tunnel], [surface.id, surface]]),
+      renderer, scene: new THREE.Scene(), lens: new THREE.PerspectiveCamera(), resources: [],
+      camera: { x: 0, y: 0 }, cameraSmoothness: 0, chaseDistanceScale: 1, zoom: 1.65,
+      cameraHeading: 0, cameraRotationSpeed: .9, orbitYaw: 0, orbitPitch: Math.atan2(.6, .9),
+      boundaryOutline: { children: [] }, directionLines: {}, taxi: new THREE.Object3D(), roadLabel: {},
+      updateGroundDetail() {}, updateSkids() {}, updateRain() {}, updateRipples() {},
+      updateQueueTaxis() {}, updateVisualInterest() {}, updateStreamedCity() {},
+      updateBuildingFades() {}, updateRoadFades() {}, drawScene() {},
+    });
+    view.scene.fog = new THREE.Fog("#101a21", 0, 100);
+    view.scene.background = new THREE.Color();
+    view.buildGround();
+    const car = { x: 0, y: 0, heading: 0, edge: tunnel.id, speed: 0 };
+    const probe = new THREE.Scene();
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), view.ground.material);
+    ground.geometry.rotateX(-Math.PI / 2);
+    ground.position.set(car.x, 5, car.y);
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshBasicMaterial({ color: "red" }));
+    road.geometry.rotateX(-Math.PI / 2);
+    road.position.set(car.x, 0, car.y);
+    const taxi = new THREE.Mesh(new THREE.BoxGeometry(8, 2, 8), new THREE.MeshBasicMaterial({ color: "blue" }));
+    taxi.position.set(car.x, 1, car.y);
+    probe.add(ground, road, taxi);
+    const camera = new THREE.OrthographicCamera(-100, 100, 100, -100, .1, 200);
+    camera.position.set(car.x, 100, car.y); camera.up.set(0, 0, -1); camera.lookAt(car.x, 0, car.y);
+    const target = new THREE.WebGLRenderTarget(200, 200);
+    const white = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    white.needsUpdate = true;
+    const sample = () => {
+      view.ground.material.map = white;
+      view.terrainDetailEnabled.value = 0;
+      view.renderer.setRenderTarget(target);
+      view.renderer.render(probe, camera);
+      const read = (x, y) => {
+        const pixel = new Uint8Array(4);
+        view.renderer.readRenderTargetPixels(target, x, y, 1, 1, pixel);
+        return [...pixel];
+      };
+      const result = { taxi: read(100, 100), road: read(130, 100),
+        transition: read(100, 123), distant: read(100, 170) };
+      view.renderer.setRenderTarget(null);
+      return result;
+    };
+    view.render({ ...car, edge: surface.id }, null, "en", null);
+    const before = sample();
+    view.render(car, null, "en", null);
+    const inside = sample();
+    view.cameraDrag = { id: 1 };
+    view.orbitYaw = Math.PI / 2;
+    view.render(car, null, "en", null);
+    const rotated = sample();
+    view.cameraDrag = null;
+    view.render({ ...car, edge: surface.id }, null, "en", null);
+    const after = sample();
+    view.overview = true;
+    view.render(car, null, "en", null);
+    const overview = sample();
+    ground.geometry.dispose(); road.geometry.dispose(); road.material.dispose();
+    taxi.geometry.dispose(); taxi.material.dispose(); white.dispose(); target.dispose();
+    view.ground.geometry.dispose(); view.ground.material.dispose();
+    view.terrainTiles.forEach(tile => tile.geometry.dispose());
+    view.groundDetail.geometry.dispose(); view.groundDetail.material.dispose();
+    view.resources.forEach(resource => resource.dispose());
+    renderer.dispose(); renderer.forceContextLoss();
+    return { before, inside, rotated, after, overview };
+  });
+  expect(samples.before.taxi[1]).toBeGreaterThan(200);
+  expect(samples.inside.taxi[2]).toBeGreaterThan(samples.inside.taxi[1] + 100);
+  expect(samples.inside.road[0]).toBeGreaterThan(samples.inside.road[1] + 100);
+  expect(samples.inside.transition[1]).toBeGreaterThan(samples.inside.road[1] + 10);
+  expect(samples.inside.transition[1]).toBeLessThan(samples.inside.distant[1] - 10);
+  expect(samples.inside.distant[1]).toBeGreaterThan(200);
+  expect(samples.rotated.taxi[2]).toBeGreaterThan(samples.rotated.taxi[1] + 100);
+  expect(samples.rotated.road[0]).toBeGreaterThan(samples.rotated.road[1] + 100);
+  expect(samples.after.taxi[1]).toBeGreaterThan(200);
+  expect(samples.overview.taxi[1]).toBeGreaterThan(200);
+});
+
+test("the Wuhu Street underground taxi remains visible through the terrain", async ({ page }) => {
+  await page.goto("/data-license.html");
+  const visibility = await page.evaluate(async () => {
+    const data = await (await fetch("/api/map?stream=true")).json();
+    const cache = await (await fetch("/api/road-geometry")).json();
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
+    const THREE = await import("/vendor/three/three.module.min.js");
+    const canvas = document.createElement("canvas");
+    canvas.style.cssText = "width:800px;height:600px";
+    document.body.append(canvas);
+    const view = new Map3DView(canvas, data, [], cache.available === false ? null : cache);
+    view.reducedMotion = true;
+    const car = { x: 1570.945, y: 492.821, heading: 6.326, edge: "151396680:10:7158320631", speed: 0 };
+    const surface = data.edges.find(edge => edge.tunnel === "no");
+    view.render({ ...car, edge: surface.id }, null, "en", null);
+    view.render(car, null, "en", null);
+    const projected = view.taxi.position.clone().add(new THREE.Vector3(0, 1, 0)).project(view.lens);
+    const x = Math.round((projected.x + 1) * view.sceneTarget.width / 2);
+    const y = Math.round((projected.y + 1) * view.sceneTarget.height / 2);
+    const width = view.sceneTarget.width, height = view.sceneTarget.height;
+    const pixels = () => {
+      view.drawScene();
+      const output = new Uint8Array(width * height * 4);
+      view.renderer.readRenderTargetPixels(view.sceneTarget, 0, 0, width, height, output);
+      return output;
+    };
+    const difference = () => {
+      view.taxi.visible = true;
+      const withTaxi = pixels();
+      view.taxi.visible = false;
+      const withoutTaxi = pixels();
+      let total = 0;
+      for (let py = Math.max(0, y - 30); py < Math.min(height, y + 30); py++)
+        for (let px = Math.max(0, x - 30); px < Math.min(width, x + 30); px++) {
+          const index = (py * width + px) * 4;
+          for (let channel = 0; channel < 3; channel++)
+            total += Math.abs(withTaxi[index + channel] - withoutTaxi[index + channel]);
+        }
+      return total;
+    };
+    const throughTerrain = difference();
+    view.terrainTiles.forEach(tile => { tile.visible = false; });
+    const unobstructed = difference();
+    view.dispose(); view.renderer.forceContextLoss(); canvas.remove();
+    return { throughTerrain, unobstructed };
+  });
+  expect(visibility.unobstructed).toBeGreaterThan(1000);
+  expect(visibility.throughTerrain / visibility.unobstructed).toBeGreaterThan(.6);
+});
+
+test("Wuhu Street tunnel approach stays above the rendered terrain", async ({ page }) => {
+  await page.goto("/");
+  const excess = await page.evaluate(async () => {
+    const data = await (await fetch("/api/map")).json();
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
+    const { surfacePose } = await import("/elevation.mjs?v=gas-forecourts-1");
+    const edge = data.edges.find(item => item.id === "844368172:2:12735971071");
+    const view = Object.assign(Object.create(Map3DView.prototype), {
+      data, nodes: data.nodes, elevation: data.elevation,
+    });
+    view.prepareTunnelTerrainOpenings(data.edges);
+    const [a, b] = [data.nodes[edge.a], data.nodes[edge.b]], t = .359065717353122;
+    const x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t;
+    const grid = data.elevation.terrain, [left, top, right, bottom] = data.bounds,
+      stepX = (right - left) / (grid.width - 1), stepY = (bottom - top) / (grid.height - 1),
+      u = (x - left) / stepX, v = (y - top) / stepY;
+    const col = Math.floor(u), row = Math.floor(v), dx = u - col, dy = v - row;
+    const height = (i, j) => view.groundSurfaceHeight(left + i * stepX, top + j * stepY, [edge]);
+    const h00 = height(col, row), h10 = height(col + 1, row),
+      h01 = height(col, row + 1), h11 = height(col + 1, row + 1);
+    const terrain = dx + dy <= 1 ? h00 + (h10 - h00) * dx + (h01 - h00) * dy
+      : h11 + (h01 - h11) * (1 - dx) + (h10 - h11) * (1 - dy);
+    return terrain - surfacePose(view, edge, { x, y }, 0).height - .08;
+  });
+  expect(excess).toBeLessThan(0);
+});
+
+test("road openings render through ordinary and source-model buildings", async ({ page }) => {
+  await page.goto("/data-license.html");
+  const pixels = await page.evaluate(async () => {
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
+    const THREE = await import("/vendor/three/three.module.min.js");
+    const box = new THREE.BoxGeometry(20, 20, 20);
+    box.translate(10, 10, 10);
+    const model = { positions: [...box.getAttribute("position").array], indices: [...box.index.array] };
+    box.dispose();
+    const edge = { id: "road", a: "a", b: "b", kind: "service", width: 4, layer: "-1", tunnel: "yes" };
+    const renderer = new THREE.WebGLRenderer({ preserveDrawingBuffer: true });
+    renderer.setSize(128, 128);
+    const result = [];
+    for (const source of [false, true]) {
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color("black");
+      const view = Object.assign(Object.create(Map3DView.prototype), {
+        data: { driving: { widths: {} } }, nodes: { a: [-5, 10], b: [25, 10] },
+        elevation: { buildings: [], node_heights: { a: 6, b: 6 } },
+        groundMap: { roadIndex: { query: () => [edge] } }, scene,
+        cityMaterial: new THREE.MeshBasicMaterial(),
+        landmarkMaterial: new THREE.MeshBasicMaterial(), advertMaterial: new THREE.MeshBasicMaterial(),
+      });
+      const task = view.cityGeometry([{ kind: "building",
+        points: [[0, 0], [20, 0], [20, 20], [0, 20], [0, 0]],
+        building: { base: 0, height: 20, ...(source ? { model } : {}) } }]);
+      let next;
+      do { next = task.next(); } while (!next.done);
+      const mesh = next.value.find(item => item.name === "building-block");
+      const material = new THREE.MeshBasicMaterial({ color: "red", side: THREE.DoubleSide });
+      mesh.material = material;
+      scene.add(mesh);
+      const camera = new THREE.OrthographicCamera(-12, 12, 12, -12, .1, 100);
+      camera.position.set(-30, 8, 10); camera.lookAt(10, 8, 10);
+      renderer.render(scene, camera);
+      const gl = renderer.getContext(), pixel = (x, y) => {
+        const rgba = new Uint8Array(4);
+        gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        return rgba[0];
+      };
+      result.push({ opening: pixel(64, 64), above: pixel(64, 100),
+        below: pixel(64, 40), side: pixel(104, 64) });
+      for (const item of next.value) item.geometry.dispose();
+      material.dispose(); view.cityMaterial.dispose(); view.landmarkMaterial.dispose(); view.advertMaterial.dispose();
+    }
+    renderer.dispose();
+    return result;
+  });
+  for (const sample of pixels) {
+    expect(sample.opening).toBeLessThan(10);
+    expect(sample.above).toBeGreaterThan(200);
+    expect(sample.below).toBeGreaterThan(200);
+    expect(sample.side).toBeGreaterThan(200);
+  }
+});
+
 test("Central Kowloon Bypass roof remains below the overlapping ground road", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
     const data = await (await fetch("/api/map")).json();
     const { RoadNetwork, project } = await import("/physics.mjs?v=tunnel-clearance-1");
     const { surfacePose } = await import("/elevation.mjs?v=gas-forecourts-1");
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const roads = new RoadNetwork(data);
     const tunnel = roads.edges.get("504423499:2:13108582004");
     const ground = roads.edges.get("1389172580:0:12859244962");
@@ -521,7 +745,7 @@ test("elevated driving keeps bounded geometry work while preserving the shift", 
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const { RoadNetwork } = await import("/physics.mjs?v=gas-forecourts-1");
     window.elevationTiming = {};
     for (const [prototype, name] of [[Map3DView.prototype, "render"], [Map3DView.prototype, "ribbonGeometry"],
@@ -558,7 +782,7 @@ test("offline terrain, source bridge, taxi poses and road-surface guides remain 
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const { surfacePose } = await import("/elevation.mjs?v=gas-forecourts-1");
     const data = await (await fetch("/api/map")).json();
     const stops = await (await fetch("/api/stops")).json();

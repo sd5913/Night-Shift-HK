@@ -1,5 +1,5 @@
 import { CollisionLines } from "./collision-lines.mjs?v=gas-forecourts-1";
-import { Map3DView } from "./map3d.mjs?v=gas-forecourts-1";
+import { Map3DView } from "./map3d.mjs?v=tunnel-local-fade-1";
 
 let lines, view, size;
 

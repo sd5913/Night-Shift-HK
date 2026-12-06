@@ -89,7 +89,7 @@ test("narrow-road outlines mark physical boundaries independently of the old cir
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   const results = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView } = await import("/map.mjs?v=destination-labels-1");
     const { RoadNetwork } = await import("/physics.mjs");
     const results = [];
     for (const width of [8, 10, 16]) {
@@ -128,7 +128,7 @@ test("collider outline follows the joined junction perimeter without blocking it
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   const pixels = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView } = await import("/map.mjs?v=destination-labels-1");
     const data = {
       nodes: { a: [-20, 0], b: [0, 0], c: [20, 0], d: [0, 20] },
       edges: [["a", "b"], ["b", "c"], ["b", "d"]].map(([a, b], i) => ({
@@ -153,7 +153,7 @@ test("rendered taxi body and stroke use the collider dimensions at every zoom", 
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   const results = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView } = await import("/map.mjs?v=destination-labels-1");
     const { RoadNetwork } = await import("/physics.mjs");
     const data = {
       nodes: { a: [0, 0], b: [100, 0] },
@@ -196,7 +196,7 @@ test("road arrows show only legal directions with left-side opposing arrows on t
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   const arrows = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView } = await import("/map.mjs?v=destination-labels-1");
     const edges = [
       { a: "a", b: "b", way: 1, kind: "residential", length: 100 },
       { a: "b", b: "a", way: 1, kind: "residential", length: 100, wrongway: true },
@@ -226,7 +226,7 @@ test("road arrows show only legal directions with left-side opposing arrows on t
 test("road-direction arrows do not overlap a same-level crossing", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView } = await import("/map.mjs?v=destination-labels-1");
     const nodes = { a: [0, 0], b: [100, 0], c: [50, -50], d: [50, 50] };
     const edges = [
       { id: "main", a: "a", b: "b", way: 1, width: 10, length: 100 },
@@ -245,7 +245,7 @@ test("2D guides keep routes and selected exits without normal road guidance", as
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   const { results, closedColors } = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView } = await import("/map.mjs?v=destination-labels-1");
     const edges = [
       { id: "in", a: "a", b: "b", way: 1, kind: "residential", width: 14, length: 100, name: "Local road", layer: "0" },
       { id: "exit", a: "b", b: "c", way: 2, kind: "residential", length: 100, name: "Local road", layer: "0" },
@@ -325,7 +325,7 @@ test("2D guides keep routes and selected exits without normal road guidance", as
 test("2D diagonal closure stripes cover the road but stop at junctions", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView } = await import("/map.mjs?v=destination-labels-1");
     const edges = [
       { id: "main", a: "a", b: "b", way: 1, width: 12, kind: "residential" },
       { id: "cross", a: "c", b: "d", way: 2, width: 10, kind: "residential" },
@@ -380,7 +380,7 @@ test("2D diagonal closure stripes cover the road but stop at junctions", async (
 test("2D congestion patterns stop at junction edges while the GPS stays continuous", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
+    const { MapView } = await import("/map.mjs?v=destination-labels-1");
     const edges = [
       { id: "main", a: "a", b: "b", way: 1, kind: "residential", width: 12, length: 40, name: "Local road" },
       { id: "cross", a: "b", b: "c", way: 2, kind: "residential", width: 10, length: 30, name: "Local road" },

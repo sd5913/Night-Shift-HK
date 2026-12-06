@@ -4,7 +4,7 @@ test("width-conflict segments are closed with visible barriers", async ({ page }
   await page.goto("/");
   const result = await page.evaluate(async () => {
     const { RoadNetwork } = await import("/physics.mjs?v=gas-forecourts-1");
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const { closureToken, segmentKey } = await import("/road-markings.mjs?v=segment-closures-6");
     const data = await (await fetch("/api/map")).json();
     const roads = new RoadNetwork(data);
@@ -39,7 +39,7 @@ test("width-conflict segments are closed with visible barriers", async ({ page }
 test("mapped map-edge road ends receive physical 3D gates", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
+    const { Map3DView } = await import("/map3d.mjs?v=tunnel-local-fade-1");
     const THREE = await import("/vendor/three/three.module.min.js");
     const data = await (await fetch("/api/map")).json();
     const view = Object.assign(Object.create(Map3DView.prototype), {

@@ -71,6 +71,31 @@ class PlaceTests(unittest.TestCase):
         )
         self.assertTrue(all(len(label["polygon"]) == 5 for label in result["map_labels"]))
 
+    def test_extracts_zoomed_out_districts_and_landmarks(self):
+        source = {"elements": [
+            {"type": "node", "id": 1, "lat": 22.314, "lon": 114.1695,
+             "tags": {"place": "suburb", "name:en": "Mong Kok", "name:zh": "旺角"}},
+            {"type": "node", "id": 2, "lat": 22.314, "lon": 114.1695,
+             "tags": {"shop": "mall", "name:en": "Mall", "name:zh": "商場"}},
+            {"type": "node", "id": 3, "lat": 22.314, "lon": 114.1695,
+             "tags": {"railway": "station", "station": "subway", "name": "MTR"}},
+            {"type": "node", "id": 4, "lat": 22.314, "lon": 114.1695,
+             "tags": {"railway": "station", "name": "Other station"}},
+            {"type": "node", "id": 5, "lat": 23, "lon": 114,
+             "tags": {"place": "suburb", "name": "Outside"}},
+            {"type": "node", "id": 6, "lat": 22.314, "lon": 114.1695,
+             "tags": {"tourism": "attraction", "name": "Private", "access": "private"}},
+        ]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "source.json").write_text(json.dumps(source), encoding="utf-8")
+            (path / "map.json").write_text(json.dumps({"version": "test", "bounds": [-50, -50, 50, 50]}))
+            build(path / "source.json", path / "map.json", path / "places.json")
+            result = json.loads((path / "places.json").read_text(encoding="utf-8"))
+        self.assertEqual([(label["name"], label["zh"]) for label in result["district_labels"]],
+                         [("Mong Kok", "旺角")])
+        self.assertEqual({label["name"] for label in result["overview_landmarks"]}, {"Mall", "MTR"})
+
     def test_map_labels_group_address_housenames_without_losing_blocks(self):
         source = {"elements": [
             {"type": "node", "id": 1, "lat": 22.314, "lon": 114.1695},

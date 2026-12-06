@@ -120,6 +120,28 @@ def build(source_path: Path, map_path: Path, output_path: Path) -> None:
             })
             place["parking_entrances"] = [list(point) for point in place["parking_entrances"]]
 
+    overview_landmarks = []
+    for key, place in places.items():
+        tags = elements[key].get("tags", {})
+        if place["category"] in {"tourism=attraction", "tourism=museum", "shop=mall"} or (
+            place["category"] == "railway=station" and tags.get("station") in {"subway", "train"}
+        ):
+            overview_landmarks.append({key: place[key] for key in ("id", "name", "zh", "point", "category")})
+
+    district_labels = []
+    for element in elements.values():
+        tags = element.get("tags", {})
+        if element["type"] != "node" or tags.get("place") not in {"suburb", "neighbourhood", "quarter"}:
+            continue
+        point = feature_point(element)
+        name = tags.get("name:en") or tags.get("name")
+        zh = tags.get("name:zh") or tags.get("name")
+        if point and name and zh:
+            district_labels.append({
+                "id": f"osm-node-{element['id']}", "name": name, "zh": zh,
+                "point": point, "kind": tags["place"],
+            })
+
     map_labels = []
     estate_groups = {}
     for element in elements.values():
@@ -205,7 +227,9 @@ def build(source_path: Path, map_path: Path, output_path: Path) -> None:
     taxi_stands.sort(key=lambda stop: stop["id"])
     output = {"map_version": district["version"], "source": "OpenStreetMap contributors",
               "license": "ODbL-1.0", "source_timestamp": source.get("osm3s", {}).get("timestamp_osm_base"),
-              "places": places, "map_labels": map_labels, "taxi_stands": taxi_stands,
+              "places": places, "map_labels": map_labels,
+              "district_labels": sorted(district_labels, key=lambda label: label["id"]),
+              "overview_landmarks": sorted(overview_landmarks, key=lambda label: label["id"]), "taxi_stands": taxi_stands,
               "no_stopping_ways": sorted(no_stopping_ways),
               "no_stopping_points": no_stopping_points}
     if not places:

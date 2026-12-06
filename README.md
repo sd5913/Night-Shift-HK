@@ -57,6 +57,11 @@ Touch steering and pedals are available on phones. In 3D, hold the right mouse
 button and drag to orbit from the current view; release to return smoothly to
 the chase view. Use Settings to switch between 2D and 3D, and the map tools to
 open the map or zoom.
+When zoomed out, the map and minimap show neighborhood and selected landmark
+names where space permits, in the selected language.
+Destinations include the road and, where covered by the packaged official
+boundary data, the administrative district. On unnamed roads, the nearest
+named road is identified as nearby.
 
 - Accept a phone offer and stop at its green pickup marker; the passenger
   boards automatically. Street hails appear in normal 3D driving view; stop
@@ -95,8 +100,8 @@ open the map or zoom.
   to a stop; an onboard passenger leaves without paying and costs a $100
   penalty. Once stopped and the passenger has left, choose recovery manually;
   recovery does not add fuel. Refuel or buy upgrades at the blue rest stop or an
-  orange gas-station marker. Drive along the estimated access to its forecourt
-  and stop without a passenger to open the garage automatically; with a
+  orange gas-station marker. Stop inside the mapped station footprint or its
+  estimated forecourt without a passenger to open the garage automatically; with a
   passenger aboard, station service is unavailable. Access routes and fuel
   station structures are game approximations, not surveyed layouts; building
   openings are visual estimates. The base arcade speed cap is 160 km/h, rising
@@ -276,10 +281,16 @@ of repeatedly restarting them. Large building-model appends are split into 256-t
 inside the existing cooperative 4 ms frame budget; indivisible geometry operations can still
 exceed that budget. Road surfaces, terrain geometry and driving safety remain global.
 High-resolution 3D terrain detail keeps its existing resolution and complete mip chain.
-It prepares up to 64 m ahead of travel, reuses coverage with a border margin, and
+It centers detail on the forward camera view, predicts travel through measured
+worker preparation and estimated remaining upload time, reuses coverage with a border margin, and
 discards tiles the taxi has outrun or whose local footprints changed. Distant chunk
 arrivals do not invalidate an otherwise unchanged detail tile. Texture replacement
 still uploads at most 2 MiB per frame and swaps only after all mip levels are ready.
+Smaller mip levels share the remaining frame budget instead of each consuming another frame.
+An uploading texture is checked against the taxi's expected position at completion, not
+discarded just because the taxi has not reached its footprint yet. Initial detail also
+covers the forward view before the chase camera is positioned. The travel regression
+checks already-sharp road coverage 100 m ahead at both 30 and 60 FPS, not only taxi coverage.
 Its renderer-owned typed-pixel upload avoids synchronous unpack-state queries while
 preserving texture binding state, row orientation and every mip level. It relies on the
 vendored Three.js texture handle/binding cache and leaves unpack row/skip states at
@@ -311,7 +322,10 @@ level counts; raised floors, reference models and driving surfaces are unchanged
 
 Widths, road boundaries, markings, most road elevations and tunnel clearances
 are estimates, not surveyed geometry or legal guidance. The elevation package
-also includes a government-model-derived pilot at Yau Ma Tei Interchange; its
+visually clears terrain around connected tunnel approaches and locally fades terrain
+between the camera and road inside tunnels while retaining the normal driving camera;
+road physics are unchanged.
+It also includes a government-model-derived pilot at Yau Ma Tei Interchange; its
 vertical alignment is estimated. See [elevation sources](data/ELEVATION-SOURCES.md)
 and the in-game [data licence page](web/data-license.html) for provenance,
 attribution and limitations. OpenStreetMap data and government data have
@@ -350,6 +364,11 @@ grounded footprints overlap, including ground-level and same-layer buildings,
 the taller building supplies the shared solid geometry; equal-height overlaps
 use map layer and stable feature ID to choose one owner. Repeated same-facing
 triangles are omitted without removing opposite-facing raised-floor surfaces.
+Roads and tunnel shells visually cut estimated local clearances through both
+extruded and source-model buildings, retaining building geometry above and below
+and leaving already-separated crossings unchanged. Cut heights are sampled and
+rounded outward by up to 0.5 m; source-model cut edges are not capped because
+the source meshes may be open. No road surfaces or collision boundaries move.
 Central Park's platform
 and the original tower positions remain unchanged; no new drivable connections
 are added. Mapped
