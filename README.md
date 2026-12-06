@@ -10,6 +10,7 @@ Road data and restrictions are approximate; tunnel, traffic, fare and taxi
 stand behavior are not a substitute for surveyed local conditions.
 
 Game Demo(Only MongKok and less features): https://night-shift-hk.onrender.com/ 
+May need 1min warmup on server startup
 
 ## Quick start
 
