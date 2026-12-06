@@ -200,7 +200,8 @@ def transport_source() -> FileResponse:
 @app.get("/api/stops")
 def stops() -> list[dict]:
     return [
-        {"id": s.id, "name": s.name, "zh": s.zh, "edge": s.edge, "point": s.point}
+        {"id": s.id, "name": s.name, "zh": s.zh, "edge": s.edge, "point": s.point,
+         **({"kind": "fuel", "map_point": s.anchor} if s.id.startswith("fuel-") else {})}
         for s in game.stops.values()
     ]
 

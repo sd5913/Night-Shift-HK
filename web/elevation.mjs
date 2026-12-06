@@ -1,3 +1,5 @@
+import { pointInBay } from "./taxi-bays.mjs";
+
 export function terrainHeight(data, x, y) {
   const grid = data?.terrain;
   if (!grid) return 0;
@@ -95,8 +97,29 @@ export function surfacePose(roads, edge, point, heading) {
   if (!roads.elevation?.node_heights) return { height: 0, grade: 0, pitch: 0 };
   const { height, gx, gy } = blendedSurface(roads, edge.id, edge.a, edge.b, point,
     roads.elevation.road_profiles?.[edge.id]);
-  const grade = gx * Math.cos(heading) + gy * Math.sin(heading);
-  return { height, grade, pitch: Math.atan(grade) };
+  let grade = gx * Math.cos(heading) + gy * Math.sin(heading);
+  if (!roads.gasBaysByEdge) {
+    roads.gasBaysByEdge = new Map();
+    for (const bay of roads.data?.gas_bays ?? []) for (const id of bay.edges) {
+      if (!roads.gasBaysByEdge.has(id)) roads.gasBaysByEdge.set(id, []);
+      roads.gasBaysByEdge.get(id).push(bay);
+    }
+  }
+  const bays = (roads.gasBaysByEdge.get(edge.id) ?? []).filter(bay =>
+    bay.distance > bay.radius && pointInBay(point, bay));
+  if (!bays.length) return { height, grade, pitch: Math.atan(grade) };
+  const distance = bay => {
+    const dx = bay.point[0] - bay.start[0], dy = bay.point[1] - bay.start[1];
+    const t = Math.max(0, Math.min(1, ((point.x - bay.start[0]) * dx + (point.y - bay.start[1]) * dy)
+      / (dx * dx + dy * dy)));
+    return Math.hypot(point.x - bay.start[0] - t * dx, point.y - bay.start[1] - t * dy);
+  };
+  const bay = bays.reduce((best, candidate) => distance(candidate) < distance(best) ? candidate : best);
+  const along = (point.x - bay.start[0]) * Math.cos(bay.heading) + (point.y - bay.start[1]) * Math.sin(bay.heading);
+  const span = bay.distance - bay.radius, t = Math.max(0, Math.min(1, (along - bay.radius) / span));
+  grade *= 1 - t;
+  if (t > 0 && t < 1) grade += (bay.height - height) / span * Math.cos(heading - bay.heading);
+  return { height: (1 - t) * height + t * bay.height, grade, pitch: Math.atan(grade) };
 }
 
 export function surfaceSegments(roads, edge, a = roads.nodes[edge.a], b = roads.nodes[edge.b]) {

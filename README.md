@@ -69,11 +69,13 @@ open the map or zoom.
   map stripes with barriers at their exposed ends; traffic and closures are simulated, not live.
 - The taxi is confined to connected road corridors. Road-edge contact can slow
   or slide it; disconnected flyovers cannot be crossed between levels. If stuck
-  pause and choose **Return to rest stop**. If fuel runs out, the taxi coasts
+  pause and choose recovery to the nearest gas station. If fuel runs out, the taxi coasts
   to a stop; an onboard passenger leaves without paying and costs a $100
   penalty. Once stopped and the passenger has left, choose recovery manually;
-  recovery does not add fuel. Refuel or buy
-  upgrades at the blue rest stop. The base arcade speed cap is 160 km/h, rising
+  recovery does not add fuel. Refuel or buy upgrades at the blue rest stop or
+  an orange gas station, stopping inside its mapped or estimated forecourt.
+  Station service is unavailable while a passenger is boarding or onboard.
+  Refueling costs HK$1 per 1% of the tank. The base arcade speed cap is 160 km/h, rising
   to 175 km/h with the top engine tier before traffic and slope limits; this is
   not a real vehicle specification or speed limit.
   Five shift-only upgrade tracks have three sequential tiers: engine tuning raises

@@ -6,7 +6,7 @@ test("advertisement atlas renders chipped signs and shared animation through bui
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const { advertTexture, appendAdvertSign } = await import("/advertisement-signs.mjs?v=advert-face-wear-1");
     const THREE = await import("/vendor/three/three.module.min.js");
     const renderer = new THREE.WebGLRenderer();
@@ -140,7 +140,7 @@ test("3D chase camera follows the taxi evenly when render start time jitters", a
   await page.locator("#start").click();
   await expect(page.locator("#map-3d")).toBeVisible({ timeout: 30000 });
   await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const render = Map3DView.prototype.render;
     let frame = 0;
     window.cameraSamples = [];

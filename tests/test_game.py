@@ -335,7 +335,7 @@ class GameTests(unittest.TestCase):
         x, y = self.session.point
         point = (x + math.cos(self.session.heading) * 2, y + math.sin(self.session.heading) * 2)
         self.cmd("move", x=point[0], y=point[1], speed=2, heading=self.session.heading, dt=1)
-        self.assertAlmostEqual(self.session.fuel, 100 - 2 * 0.006 * 0.75)
+        self.assertAlmostEqual(self.session.fuel, 100 - 2 * 0.003 * 0.75)
 
     def test_upgrades_recovery_refuel(self):
         self.cmd("upgrade", kind="efficiency")
@@ -354,7 +354,48 @@ class GameTests(unittest.TestCase):
         self.session.money = 100
         self.cmd("refuel")
         self.assertEqual(self.session.fuel, 100)
-        self.assertEqual(self.session.money, 50)
+        self.assertEqual(self.session.money, 0)
+
+    def test_station_refuel_upgrade_and_passenger_restriction(self):
+        station = self.game.gas_stations[0]
+        self.assertNotIn(station, self.game.pickup_stops)
+        self.at_stop(station.id)
+        self.session.money, self.session.fuel = 1000, 60
+        self.assertTrue(self.cmd("refuel")["garage_ready"])
+        self.assertEqual(self.session.money, 960)
+        self.cmd("upgrade", kind="engine")
+        self.assertIn("engine-1", self.session.upgrades)
+        self.session.speed = 2
+        self.assertFalse(self.game.stop_valid(self.session, station))
+        self.session.speed = 0
+        self.session.phase = "onboard"
+        with self.assertRaisesRegex(RuleError, "passenger"):
+            self.cmd("refuel")
+        with self.assertRaisesRegex(RuleError, "passenger"):
+            self.cmd("upgrade", kind="engine")
+
+    def test_stations_are_inside_map_and_reachable_from_their_roads(self):
+        self.assertTrue(self.game.gas_stations)
+        left, top, right, bottom = self.roads.bounds
+        for bay in self.roads.document["gas_bays"]:
+            with self.subTest(station=bay["id"]):
+                x, y = bay["point"]
+                self.assertTrue(left <= x <= right and top <= y <= bottom)
+                edge = self.roads.edges[bay["edge"]]
+                start = bay["start"]
+                for step in range(1, 21):
+                    fraction = step / 20
+                    point = (start[0] + (x - start[0]) * fraction,
+                             start[1] + (y - start[1]) * fraction)
+                    match = self.roads.corridor_match(point, bay["heading"], edge)
+                    self.assertIsNotNone(match)
+                    edge = match.edge
+
+    def test_recovery_uses_nearest_station(self):
+        station = self.game.nearest_gas_station(self.session.point)
+        self.cmd("recover")
+        self.assertEqual(self.session.point, station.point)
+        self.assertEqual(self.session.edge, station.edge)
 
     def test_upgrade_tiers_cost_more_and_stop_at_three(self):
         self.session.money = 1000

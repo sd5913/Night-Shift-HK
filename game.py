@@ -2,15 +2,18 @@
 
 from dataclasses import dataclass, field, replace
 from collections.abc import Iterator
+import hashlib
 import json
 import logging
 import math
 import random
 import time
+from pathlib import Path
 from uuid import uuid4
 
 from roads import DRIVING, Edge, Point, RoadMap, project
-from pedestrians import CITIZEN_CELL_SIZE, Sidewalks, advance_walk, path_distance, path_pose, segment_distance
+from pedestrians import CITIZEN_CELL_SIZE, Sidewalks, advance_walk, inside, path_distance, path_pose, segment_distance
+from elevation import terrain_height
 from passenger_profiles import PassengerTraits, generate_passenger
 from taxi_bays import TaxiQueue, DEPARTURE_SECONDS, QUEUE_SPACING, point_in_bay, taxi_overlap
 from stand_queues import BOARDING_SECONDS, GROUP_MEMBER_DELAY, StandPassenger, StandQueue, stand_layout
@@ -31,10 +34,13 @@ METER_WAIT_SECONDS = 60
 STOP_ENDPOINT_CLEARANCE = 5
 FLYOVER_CLEARANCE = 30
 PLACE_STOP_RADIUS = 100
+GAS_STATION_STOP_RADIUS = 200
 TAXI_STAND_STOP_RADIUS = 30
 MAPPED_STOP_CLEARANCE = 10
 
 logger = logging.getLogger(__name__)
+FUEL_STATIONS_FILE = Path(__file__).resolve().parent / "data" / "facility-source.osm.json"
+MAP_SOURCE_FILE = Path(__file__).resolve().parent / "data" / "source.osm.json"
 
 ROAD_POPULARITY = {
     "primary": 1.6,
@@ -318,6 +324,92 @@ class Game:
                 group=key,
             )
         self.depot = self.stops["depot"]
+        origin_lat, origin_lon = roads.document["origin"]
+        self.gas_stations = []
+        self.gas_station_areas = {}
+        roads.gas_bays_by_edge.clear()
+        gas_bays = []
+        facility_source = json.loads(FUEL_STATIONS_FILE.read_text(encoding="utf-8"))
+        fuel_nodes = {node for element in facility_source["elements"]
+                      if element["type"] == "way" and element.get("tags", {}).get("amenity") == "fuel"
+                      for node in element["nodes"]}
+        map_source = json.loads(MAP_SOURCE_FILE.read_text(encoding="utf-8"))
+        fuel_node_locations = {element["id"]: element for element in map_source["elements"]
+                               if element["type"] == "node" and element["id"] in fuel_nodes}
+        del map_source
+        left, top, right, bottom = roads.bounds
+        for element in facility_source["elements"]:
+            tags = element.get("tags", {})
+            if tags.get("amenity") != "fuel":
+                continue
+            location = ((element["lat"], element["lon"]) if element["type"] == "node"
+                        else (element.get("center", {}).get("lat"), element.get("center", {}).get("lon")))
+            if location[0] is None or location[1] is None:
+                continue
+            lat, lon = location
+            anchor = ((lon - origin_lon) * 111_320 * math.cos(math.radians(origin_lat)),
+                      (origin_lat - lat) * 111_320)
+            if not (left <= anchor[0] <= right and top <= anchor[1] <= bottom):
+                continue
+            nearest = self.nearest_road_stop(anchor, GAS_STATION_STOP_RADIUS)
+            if nearest is None:
+                continue
+            edge, road_point, _ = nearest
+            dx, dy = anchor[0] - road_point[0], anchor[1] - road_point[1]
+            length = math.hypot(dx, dy)
+            if length < 1e-6:
+                angle = roads.angle(edge) + math.pi / 2
+                dx, dy = math.cos(angle), math.sin(angle)
+            else:
+                dx, dy = dx / length, dy / length
+            start = (road_point[0] - dx * 2, road_point[1] - dy * 2)
+            end = (anchor[0] + dx * 5, anchor[1] + dy * 5)
+            polygon = [[start[0] - dy * 6, start[1] + dx * 6],
+                       [end[0] - dy * 6, end[1] + dx * 6],
+                       [end[0] + dy * 6, end[1] - dx * 6],
+                       [start[0] + dy * 6, start[1] - dx * 6]]
+            station_id = f"fuel-{element['id']}"
+            forecourt_start = (anchor[0] - dx * 5, anchor[1] - dy * 5)
+            areas = [[[forecourt_start[0] - dy * 6, forecourt_start[1] + dx * 6],
+                      [end[0] - dy * 6, end[1] + dx * 6],
+                      [end[0] + dy * 6, end[1] - dx * 6],
+                      [forecourt_start[0] + dy * 6, forecourt_start[1] - dx * 6]]]
+            if element["type"] == "way":
+                node_ids = element["nodes"]
+                if len(node_ids) >= 4 and node_ids[0] == node_ids[-1] and all(
+                    node in fuel_node_locations for node in node_ids
+                ):
+                    areas.append([
+                        [(fuel_node_locations[node]["lon"] - origin_lon) * 111_320 * math.cos(math.radians(origin_lat)),
+                         (origin_lat - fuel_node_locations[node]["lat"]) * 111_320]
+                        for node in node_ids[:-1]
+                    ])
+                else:
+                    logger.warning("Gas station %s has no complete mapped footprint; using estimated forecourt", station_id)
+            self.gas_station_areas[station_id] = areas
+            edge_ids = [candidate.id for candidate in roads.outgoing.get(edge.a, [])
+                        + roads.outgoing.get(edge.b, [])
+                        if candidate.way == edge.way and {candidate.a, candidate.b} == {edge.a, edge.b}]
+            bay = {"id": station_id, "edge": edge.id, "edges": edge_ids,
+                   "polygon": polygon, "point": anchor, "start": road_point,
+                   "heading": math.atan2(dy, dx), "radius": roads.radius(edge),
+                   "distance": length, "height": terrain_height(roads.elevation, anchor)}
+            gas_bays.append(bay)
+            for edge_id in edge_ids:
+                roads.gas_bays_by_edge.setdefault(edge_id, []).append(bay)
+            stop = Stop(station_id,
+                        tags.get("name:en") or tags.get("brand:en") or tags.get("name")
+                        or tags.get("brand") or "Gas station",
+                        tags.get("name:zh") or tags.get("brand:zh") or "加油站",
+                        edge.id, anchor, anchor=anchor, group=station_id, fixed=True)
+            self.gas_stations.append(stop)
+            self.stops[station_id] = stop
+        roads.document["gas_bays"] = gas_bays
+        gas_version = hashlib.sha256(json.dumps(gas_bays, sort_keys=True).encode()).hexdigest()[:12]
+        suffix = f"-gas-forecourts-1-{gas_version}"
+        if not roads.version.endswith(suffix):
+            roads.version += suffix
+        roads.document["version"] = roads.version
         for edge in self.street_edges:
             key = f"street-{edge.id}"
             self.stops[key] = Stop(
@@ -329,7 +421,7 @@ class Game:
                 self.road_popularity(edge),
                 group=key,
             )
-        self.street_stops = [s for s in self.stops.values() if s.id != "depot"]
+        self.street_stops = [s for s in self.stops.values() if s.id != "depot" and not s.id.startswith("fuel-")]
         place_stops: list[Stop] = []
         place_destinations: list[Stop] = []
         for place in roads.places:
@@ -1284,6 +1376,11 @@ class Game:
 
     def stop_valid(self, session: Session, stop: Stop) -> bool:
         current = self.roads.edges[session.edge]
+        if stop.id.startswith("fuel-"):
+            return (abs(session.speed) <= 0.6
+                    and current.layer == "0" and current.bridge == "no"
+                    and current.tunnel in {"no", "building_passage"}
+                    and self.in_gas_station_area(session.point, stop))
         bay = self.roads.bay_at(session.point, current)
         pickup_bay = (
             self.taxi_bays.get(stop.id)
@@ -1313,6 +1410,27 @@ class Game:
             and (current.layer, current.bridge, current.tunnel)
             == (target.layer, target.bridge, target.tunnel)
         )
+
+    def nearest_gas_station(self, point: Point) -> Stop | None:
+        return min(self.gas_stations, key=lambda stop: math.dist(point, stop.anchor or stop.point), default=None)
+
+    def nearby_gas_stations(self, session: Session) -> list[Stop]:
+        return [stop for stop in self.gas_stations
+                if math.dist(session.point, stop.point) <= 13 or self.in_gas_station_area(session.point, stop)]
+
+    def in_gas_station_area(self, point: Point, stop: Stop) -> bool:
+        return any(inside(point, area) or any(
+            project(point, a, b)[1] <= 1e-6 for a, b in zip(area, area[1:] + area[:1]) if a != b
+        ) for area in self.gas_station_areas[stop.id])
+
+    @staticmethod
+    def has_passenger(session: Session) -> bool:
+        return session.phase in {"boarding", "onboard"} or bool(session.boarding)
+
+    def garage_valid(self, session: Session) -> bool:
+        return self.stop_valid(session, self.depot) or (
+            not self.has_passenger(session)
+            and any(self.stop_valid(session, stop) for stop in self.nearby_gas_stations(session)))
 
     def target(self, session: Session) -> Stop | None:
         if session.phase == "pickup":
@@ -1504,7 +1622,7 @@ class Game:
             session.meter_units += max(distance_units, waiting_units)
             session.fare = urban_meter(session.meter_units) + session.extra_fare
         efficiency = (1, 0.85, 0.75, 0.65)[upgrade_level(session.upgrades, "efficiency")]
-        session.fuel = max(0, session.fuel - total_distance * 0.006 * efficiency)
+        session.fuel = max(0, session.fuel - total_distance * 0.003 * efficiency)
         if session.fuel <= 0 and session.phase == "onboard" and abs(session.speed) <= 0.01:
             session.money = round(session.money - 100, 1)
             offset = self.roads.radius(previous) + 0.8
@@ -1624,6 +1742,15 @@ class Game:
                     "traits": session.traits.data(),
                 }
             elif session.phase == "onboard":
+                station = self.nearest_gas_station(session.point)
+                return_route = self.roads.route(
+                    self.roads.edges[session.edge], self.roads.edges[station.edge],
+                    session.history, session.closed, session.traffic,
+                ) if station else None
+                if not return_route:
+                    session.warning = "returnUnreachable"
+                elif session.warning == "returnUnreachable":
+                    session.warning = ""
                 session.speed = 0
                 session.tip = round(
                     session.fare * upgrade_level(session.upgrades, "tips") * 0.03,
@@ -1665,8 +1792,11 @@ class Game:
                 raise RuleError("Stop before calling recovery.")
             if session.fuel <= 0 and session.phase == "onboard":
                 raise RuleError("Out of fuel. Let the passenger leave first.")
-            edge = self.roads.edges[self.depot.edge]
-            session.point = self.depot.point
+            station = self.nearest_gas_station(session.point)
+            if station is None:
+                raise RuleError("No gas station is available for recovery.")
+            edge = self.roads.edges[station.edge]
+            session.point = station.point
             if session.taxi_queue:
                 session.taxi_queues[session.taxi_queue].player = False
                 session.taxi_queue = None
@@ -1680,9 +1810,13 @@ class Game:
             session.route_key = None
             session.dialogue = "recovery"
         elif action == "refuel":
-            if not self.stop_valid(session, self.depot):
-                raise RuleError("Stop at the taxi rest stop to refuel.")
-            cost = math.ceil((100 - session.fuel) * 0.5)
+            if not self.garage_valid(session):
+                if self.has_passenger(session) and any(
+                    self.stop_valid(session, stop) for stop in self.nearby_gas_stations(session)
+                ):
+                    raise RuleError("Cannot refuel while a passenger is in the taxi.")
+                raise RuleError("Stop at a gas station or the taxi rest stop to refuel.")
+            cost = math.ceil(100 - session.fuel)
             if session.money < cost:
                 raise RuleError("Not enough earnings to fill the tank.")
             session.money -= cost
@@ -1692,8 +1826,12 @@ class Game:
             kind = payload["kind"]
             if kind not in UPGRADE_COSTS:
                 raise RuleError("Unknown upgrade.")
-            if not self.stop_valid(session, self.depot):
-                raise RuleError("Stop at the taxi rest stop to install upgrades.")
+            if not self.garage_valid(session):
+                if self.has_passenger(session) and any(
+                    self.stop_valid(session, stop) for stop in self.nearby_gas_stations(session)
+                ):
+                    raise RuleError("Cannot install upgrades while a passenger is in the taxi.")
+                raise RuleError("Stop at a gas station or the taxi rest stop to install upgrades.")
             level = upgrade_level(session.upgrades, kind)
             if level >= 3:
                 raise RuleError("Upgrade already at maximum tier.")
@@ -1896,6 +2034,9 @@ class Game:
             "service_ready": bool(target and self.stop_valid(session, target))
             or (session.phase == "available" and queue_front and session.stand_queues[bay["id"]].ready),
             "depot_ready": self.stop_valid(session, self.depot),
+            "garage_ready": self.garage_valid(session),
+            "gas_station_area": bool(self.nearby_gas_stations(session)),
+            "gas_station_ready": any(self.stop_valid(session, stop) for stop in self.nearby_gas_stations(session)),
             "offers": [order_data(o) for o in session.offers],
             "accepted_orders": [order_data(o) for o in accepted],
             "can_accept": session.phase not in {"pickup", "boarding"}

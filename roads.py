@@ -214,6 +214,7 @@ class RoadMap:
         self.taxi_bays = build_taxi_bays(self, list(stand_features.values()))
         self.document["taxi_bays"] = self.taxi_bays
         self.bays_by_edge: dict[str, list[dict]] = {}
+        self.gas_bays_by_edge: dict[str, list[dict]] = {}
         for bay in self.taxi_bays:
             for edge_id in bay["edges"]:
                 self.bays_by_edge.setdefault(edge_id, []).append(bay)
@@ -226,10 +227,24 @@ class RoadMap:
         return next((bay for bay in self.bays_by_edge.get(edge.id, []) if point_in_bay(point, bay)), None)
 
     def surface(self, edge: Edge, point: Point, heading: float) -> dict:
-        return surface_pose(self.nodes, self.elevation["node_heights"] if self.elevation else None,
+        pose = surface_pose(self.nodes, self.elevation["node_heights"] if self.elevation else None,
                             edge, point, heading, self.elevation.get("road_profiles") if self.elevation else None,
                             self.elevation.get("road_junctions") if self.elevation else None,
                             self.elevation.get("tunnel_profiles") if self.elevation else None)
+        bays = [bay for bay in self.gas_bays_by_edge.get(edge.id, [])
+                if point_in_bay(point, bay) and bay["distance"] > bay["radius"]]
+        if not self.elevation or not bays:
+            return pose
+        bay = min(bays, key=lambda item: project(point, item["start"], item["point"])[1])
+        dx, dy = math.cos(bay["heading"]), math.sin(bay["heading"])
+        along = (point[0] - bay["start"][0]) * dx + (point[1] - bay["start"][1]) * dy
+        span = bay["distance"] - bay["radius"]
+        t = max(0.0, min(1.0, (along - bay["radius"]) / span))
+        grade = (1 - t) * pose["grade"]
+        if 0 < t < 1:
+            grade += (bay["height"] - pose["height"]) / span * math.cos(heading - bay["heading"])
+        return {"height": (1 - t) * pose["height"] + t * bay["height"],
+                "grade": grade, "pitch": math.atan(grade)}
 
     def speed_limit(
         self, edge: Edge, point: Point, heading: float,
@@ -247,7 +262,8 @@ class RoadMap:
         cosine, sine = math.cos(heading), math.sin(heading)
         edges = self.corridor_edges(point, previous)
         colliders = self.collider_segments(edges)
-        bays = {bay["id"]: bay for edge in edges for bay in self.bays_by_edge.get(edge.id, [])}
+        bays = {bay["id"]: bay for edge in edges
+                for bay in (*self.bays_by_edge.get(edge.id, []), *self.gas_bays_by_edge.get(edge.id, []))}
         left, top, right, bottom = self.bounds
 
         def world(x: float, y: float) -> Point:
@@ -390,6 +406,8 @@ class RoadMap:
         if check_body and not self.body_fits(point, heading, previous, allowance=allowance):
             return None
         matches = []
+        gas_edges = {edge_id for bay in self.gas_bays_by_edge.get(previous.id, [])
+                     if point_in_bay(point, bay) for edge_id in bay["edges"]}
         for edge in self.corridor_edges(point, previous, selected_exit, selected_junction):
             if closed and edge.way in closed:
                 continue
@@ -400,14 +418,15 @@ class RoadMap:
                     and abs(self.surface(edge, point, heading)["height"]
                             - self.surface(previous, point, heading)["height"]) > .35):
                 continue
-            if distance <= self.radius(edge) + 1e-6 or self.bay_at(point, edge):
+            if (distance <= self.radius(edge) + 1e-6 or self.bay_at(point, edge)
+                    or any(point_in_bay(point, bay) for bay in self.gas_bays_by_edge.get(edge.id, []))):
                 score = distance + (1 - math.cos(heading - self.angle(edge))) * 0.15
                 match = Match(edge, nearest, distance, fraction, edge.wrongway)
                 if (edge.id == previous.id and edge.b == selected_junction and fraction < 1
                         and math.cos(heading - self.angle(edge)) > 0.35):
                     return match
-                matches.append((score, edge.id, match))
-        return min(matches, key=lambda m: (m[0], m[1]))[2] if matches else None
+                matches.append((edge.id not in gas_edges if gas_edges else False, score, edge.id, match))
+        return min(matches, key=lambda m: (m[0], m[1], m[2]))[3] if matches else None
 
     def branches(self, incoming: Edge, closed: set[int]) -> list[Edge]:
         return [e for e in self.outgoing.get(incoming.b, [])

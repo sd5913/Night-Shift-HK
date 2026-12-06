@@ -4,7 +4,7 @@ import {
   stepCar, RoadNetwork, project, angleDifference, STEERING_SENSITIVITY, STEERING_RESPONSE_SECONDS, BOUNDARY_DRAG,
 } from "../web/physics.mjs";
 
-function network({ stacked = false, crossing = false, body = false, taxiBays = [] } = {}) {
+function network({ stacked = false, crossing = false, body = false, taxiBays = [], gasBays = [] } = {}) {
   const nodes = { a: [0, 0], b: [60, 0], c: [120, 0], d: [60, 60], x: [30, -60], y: [30, 60] };
   const edges = [
     { id: "ab", a: "a", b: "b", way: 1, kind: "residential", length: 60 },
@@ -14,7 +14,7 @@ function network({ stacked = false, crossing = false, body = false, taxiBays = [
   if (crossing) edges.push({ id: "xy", a: "x", b: "y", way: 4, kind: "primary", layer: "1", length: 120 });
   for (const e of [...edges]) edges.push({ ...e, id: `~${e.id}`, a: e.b, b: e.a, wrongway: true });
   return new RoadNetwork({
-    nodes, edges, bounds: [-100, -100, 200, 200], taxi_bays: taxiBays,
+    nodes, edges, bounds: [-100, -100, 200, 200], taxi_bays: taxiBays, gas_bays: gasBays,
     branch_levels: Object.fromEntries(edges.map(e => [e.id, [stacked && e.way === 3 ? "1" : "0", "no", "no"]])),
     driving: { taxi_radius: 2.5, ...(body ? { taxi_length: 5.4, taxi_width: 2.6 } : {}),
       widths: { residential: 10, primary: 16 },
@@ -39,6 +39,16 @@ test("taxi bays extend the connected driving surface but queued taxis block move
   const stopped = roads.constrain({ x: 25, y: 6.5 }, { x: 40, y: 6.5 }, 0, edge, new Set());
   assert.ok(roads.queueClear(stopped, 0, edge));
   assert.ok(stopped.x < 35, "the swept path cannot jump through the taxi ahead");
+});
+
+test("gas station access extends the connected driving surface", () => {
+  const bay = { id: "fuel", edge: "ab", edges: ["ab", "~ab"],
+    polygon: [[24, 0], [24, 18], [36, 18], [36, 0]] };
+  const roads = network({ body: true, gasBays: [bay] });
+  const edge = roads.edges.get("ab");
+  assert.ok(roads.bodyFits({ x: 30, y: 12 }, Math.PI / 2, edge));
+  assert.ok(roads.match({ x: 30, y: 12 }, Math.PI / 2, edge));
+  assert.equal(roads.bodyFits({ x: 39, y: 12 }, Math.PI / 2, edge), false);
 });
 
 test("a handbrake tap starts a momentum-driven slide that countersteering can shorten", () => {

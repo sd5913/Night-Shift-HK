@@ -1,12 +1,12 @@
 import { doorSide, peopleOnMap, drawHailBubble, drawCitizen, HAIL_BUBBLE, pedestrianSignal } from "./citizens.mjs?v=pedestrian-network-1";
-import { en, zh } from "./i18n.mjs?v=pedestrian-network-1";
-import { staticCollisionLines, COLLISION_LINE_WIDTH } from "./collision-lines.mjs?v=closure-barriers-1";
+import { en, zh } from "./i18n.mjs?v=gas-forecourts-1";
+import { staticCollisionLines, COLLISION_LINE_WIDTH } from "./collision-lines.mjs?v=gas-forecourts-1";
 import { roadWidth } from "./road-width.mjs";
-import { roadMarkingRanges } from "./road-markings.mjs?v=closure-barriers-1";
+import { roadMarkingRanges } from "./road-markings.mjs?v=gas-forecourts-1";
 import { WORLD_SCALE } from "./world-scale.mjs";
 import { visualStream } from "./map-stream.mjs?v=facilities-1";
 import { SpatialGrid, pointBounds } from "./spatial-grid.mjs";
-import { roadLayer, isElevatedRoad, isTunnelRoad } from "./elevation.mjs?v=tunnel-clearance-1";
+import { roadLayer, isElevatedRoad, isTunnelRoad } from "./elevation.mjs?v=gas-forecourts-1";
 
 export const TAXI_ICON_MIN_LENGTH = { map: 20, minimap: 20 };
 export const MAP_TILE_PIXELS = 256;
@@ -144,6 +144,7 @@ export class MapView {
       item => pointBounds([item.point]));
     }
     this.bayIndex ??= new SpatialGrid(this.data.taxi_bays ?? [], bay => pointBounds(bay.polygon), 64);
+    this.gasBayIndex ??= new SpatialGrid(this.data.gas_bays ?? [], bay => pointBounds(bay.polygon), 64);
     if (this.collisionLines && !this.collisionIndex)
       this.collisionIndex = new SpatialGrid(this.collisionLines.all(), line => pointBounds([line.a, line.b], 1));
     this.legalDirections ??= this.data.edges.filter(edge => !edge.wrongway);
@@ -199,6 +200,10 @@ export class MapView {
         c.strokeStyle = border ? "#17292d" : level !== 0 ? "#52605b" : surface;
         c.beginPath(); c.moveTo(...a); c.lineTo(...b); c.stroke();
       }
+    }
+    for (const bay of this.gasBayIndex.query(bounds)) {
+      c.beginPath(); bay.polygon.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+      c.closePath(); c.fillStyle = "#526166"; c.fill();
     }
     for (const bay of this.bayIndex.query(bounds)) {
       const polygon = bay.polygon;
@@ -486,7 +491,20 @@ export class MapView {
       if (preview) this.highlightExit(c, preview.edge, "#55e9ff", zoom, preview.path);
       for (const stop of this.stops) {
         const active = state.phase === "pickup" ? stop.id === state.pickup : state.phase === "onboard" ? stop.id === state.destination : false;
-        if (!active && stop.id !== "depot") continue;
+        const fuelStation = stop.kind === "fuel" || stop.id.startsWith("fuel-");
+        if (!active && stop.id !== "depot" && !fuelStation) continue;
+        if (fuelStation) {
+          const [x, y] = stop.point;
+          c.save();
+          c.fillStyle = "#d88735"; c.strokeStyle = "#13252b"; c.lineWidth = 2 / zoom;
+          c.beginPath(); c.arc(x, y, 7 / zoom, 0, Math.PI * 2); c.fill(); c.stroke();
+          c.strokeStyle = "#fff"; c.lineWidth = 1.5 / zoom;
+          c.strokeRect(x - 2.6 / zoom, y - 4 / zoom, 4.5 / zoom, 8 / zoom);
+          c.beginPath(); c.moveTo(x + 2 / zoom, y - 2 / zoom);
+          c.lineTo(x + 4 / zoom, y); c.lineTo(x + 4 / zoom, y + 3 / zoom); c.stroke();
+          c.restore();
+          continue;
+        }
         const point = active ? (state.phase === "pickup" ? state.pickup_point : state.destination_point) : null;
         const [x, y] = point || stop.point, color = stop.id === "depot" ? "#85bada" : state.phase === "pickup" ? "#92d7b6" : "#f5c65a";
         c.fillStyle = color + "20"; c.beginPath(); c.arc(x, y, 18 / zoom, 0, Math.PI * 2); c.fill();

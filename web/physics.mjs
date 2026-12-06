@@ -1,8 +1,8 @@
-import { surfacePose, slopeSpeedLimit } from "./elevation.mjs?v=tunnel-clearance-1";
+import { surfacePose, slopeSpeedLimit } from "./elevation.mjs?v=gas-forecourts-1";
 import { roadWidth } from "./road-width.mjs";
 import { colliderSegments } from "./straight-lines.mjs";
 import { pointInBay, taxiQueueClear } from "./taxi-bays.mjs";
-import { closureBarriers } from "./road-markings.mjs?v=closure-barriers-1";
+import { closureBarriers } from "./road-markings.mjs?v=gas-forecourts-1";
 
 export function angleDifference(a, b) {
   return Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -34,10 +34,15 @@ export class RoadNetwork {
     this.driving = data.driving;
     this.bounds = data.bounds;
     this.baysByEdge = new Map();
+    this.gasBaysByEdge = new Map();
     this.queueTaxis = [];
-    for (const bay of data.taxi_bays ?? []) for (const id of bay.edges) {
+    for (const bay of [...(data.taxi_bays ?? []), ...(data.gas_bays ?? [])]) for (const id of bay.edges) {
       if (!this.baysByEdge.has(id)) this.baysByEdge.set(id, []);
       this.baysByEdge.get(id).push(bay);
+    }
+    for (const bay of data.gas_bays ?? []) for (const id of bay.edges) {
+      if (!this.gasBaysByEdge.has(id)) this.gasBaysByEdge.set(id, []);
+      this.gasBaysByEdge.get(id).push(bay);
     }
     this.maxRadius = Math.max(...data.edges.map(edge => this.radius(edge)));
     this.branchLevels = data.branch_levels;
@@ -218,7 +223,9 @@ export class RoadNetwork {
   }
   match(point, heading, previous, selectedExit = null, selectedJunction = null, allowance = 0, closed = null) {
     if (!this.bodyFits(point, heading, previous, 0, allowance)) return null;
-    let best = null;
+    const gasEdges = new Set((this.gasBaysByEdge.get(previous.id) ?? [])
+      .filter(bay => pointInBay(point, bay)).flatMap(bay => bay.edges));
+    let best = null, bestGas = false;
     for (const edge of this.candidates(point, previous, selectedExit, selectedJunction)) {
       if (closed?.has(edge.way)) continue;
       if (selectedJunction != null && edge.a === selectedJunction && edge.id !== selectedExit) continue;
@@ -231,7 +238,12 @@ export class RoadNetwork {
       const score = projection.distance + (1 - Math.cos(heading - this.angle(edge))) * 0.15;
       if (edge.id === previous.id && edge.b === selectedJunction && projection.t < 1
           && Math.cos(heading - this.angle(edge)) > 0.35) return { ...projection, edge, score };
-      if (!best || score < best.score || (score === best.score && edge.id < best.edge.id)) best = { ...projection, edge, score };
+      const gas = gasEdges.has(edge.id);
+      if (!best || (gas && !bestGas) || (gas === bestGas
+          && (score < best.score || (score === best.score && edge.id < best.edge.id)))) {
+        best = { ...projection, edge, score };
+        bestGas = gas;
+      }
     }
     return best;
   }
@@ -526,8 +538,9 @@ export function stepCar(car, input, dt, {
     && (brakeTime > 0 || beforePedal >= 7) ? Math.min(.2, brakeTime + step) : 0;
   const skidding = lateralSpeed >= .65 || car.brakeTime >= .2 - 1e-9;
   const old = { x: car.x, y: car.y };
+  const collisionDrag = BOUNDARY_DRAG * (1 - .1 * Math.max(0, Math.min(3, durability)));
   const touching = roads?.driving.taxi_length && !roads.bodyFits(car, car.heading, previous, 0.02);
-  if (touching) car.speed *= Math.exp(-BOUNDARY_DRAG * step * (car.speed < 0 ? 2 : 1));
+  if (touching) car.speed *= Math.exp(-collisionDrag * step * (car.speed < 0 ? 2 : 1));
   const travelHeading = car.heading + car.slip;
   const desired = { x: car.x + Math.cos(travelHeading) * car.speed * step,
     y: car.y + Math.sin(travelHeading) * car.speed * step };
@@ -569,7 +582,6 @@ export function stepCar(car, input, dt, {
   const contact = touching || (roads?.driving.taxi_length
     && !roads.bodyFits(car, car.heading, roads.edges.get(car.edge), 0.02));
   if (roads?.driving.taxi_length && !touching && (contact || constrained.blocked) && !constrained.closed) {
-    const collisionDrag = BOUNDARY_DRAG * (1 - .1 * Math.max(0, Math.min(3, durability)));
     car.speed *= Math.exp(-collisionDrag * step * (car.speed < 0 ? 2 : 1));
   }
   if (constrained.blocked) {

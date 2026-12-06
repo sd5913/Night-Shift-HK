@@ -1,17 +1,17 @@
 import * as THREE from "./vendor/three/three.module.min.js";
-import { MapView, TRANSPORT_STYLES, roadAreaLabel } from "./map.mjs?v=pedestrian-network-1";
+import { MapView, TRANSPORT_STYLES, roadAreaLabel } from "./map.mjs?v=gas-forecourts-1";
 import { doorSide, peopleOnMap, drawHailBubble, HAIL_BUBBLE, citizenHitLean, pedestrianSignal } from "./citizens.mjs?v=pedestrian-network-1";
-import { en, zh } from "./i18n.mjs?v=pedestrian-network-1";
+import { en, zh } from "./i18n.mjs?v=gas-forecourts-1";
 import polygonClipping from "./vendor/polygon-clipping/polygon-clipping.mjs";
 import { surfacePose, surfaceSegments, terrainHeight, roadLayer, isElevatedRoad, isGroundRoad, isTunnelRoad }
-  from "./elevation.mjs?v=tunnel-clearance-1";
+  from "./elevation.mjs?v=gas-forecourts-1";
 import { staticCollisionLines, COLLISION_LINE_WIDTH, capsuleIntervals, subtractIntervals }
-  from "./collision-lines.mjs?v=closure-barriers-1";
+  from "./collision-lines.mjs?v=gas-forecourts-1";
 import { roadWidth } from "./road-width.mjs";
-import { closureBarriers, roadMarkingRanges } from "./road-markings.mjs?v=closure-barriers-1";
+import { closureBarriers, roadMarkingRanges } from "./road-markings.mjs?v=gas-forecourts-1";
 import { WORLD_SCALE } from "./world-scale.mjs";
 import { mergeStraightSegments, straightJoin } from "./straight-lines.mjs";
-import { project } from "./physics.mjs?v=tunnel-clearance-1";
+import { project } from "./physics.mjs?v=gas-forecourts-1";
 import { visualStream } from "./map-stream.mjs?v=facilities-1";
 import { SpatialGrid, pointBounds } from "./spatial-grid.mjs";
 import { facilityTexture, appendFacilityFacade } from "./facility-facades.mjs";
@@ -299,7 +299,7 @@ export class Map3DView {
       this.boundaryScene.add(this.overlays);
       this.overlayKey = null;
       this.buildMarkers();
-      this.detailWorker = new Worker(new URL("./map3d-worker.mjs?v=advert-face-wear-1", import.meta.url), { type: "module" });
+      this.detailWorker = new Worker(new URL("./map3d-worker.mjs?v=gas-forecourts-1", import.meta.url), { type: "module" });
       this.curbWorkerPending = Boolean(this.roadBuildTask);
       this.detailWorker.postMessage({ type: "init", map: this.data,
         edges: this.elevation ? this.groundMap.unique.filter(isSurfaceRoad)
@@ -324,7 +324,7 @@ export class Map3DView {
         this.canvas.dispatchEvent(new CustomEvent("renderererror", { detail: event.message }));
       };
       if (this.stream) {
-        this.cityWorker = new Worker(new URL("./map3d-worker.mjs?v=advert-face-wear-1", import.meta.url), { type: "module" });
+        this.cityWorker = new Worker(new URL("./map3d-worker.mjs?v=gas-forecourts-1", import.meta.url), { type: "module" });
         this.cityWorker.onmessage = ({ data }) => this.receiveCityOverlaps(data);
         this.cityWorker.onerror = event => {
           console.error("3D city worker failed", event.message);
@@ -2516,6 +2516,7 @@ export class Map3DView {
   }
   *cityGeometry(footprints, layerOverlaps) {
     this.rainSurfaceHeights ??= new WeakMap();
+    this.gasBayIndex ??= new SpatialGrid(this.data.gas_bays ?? [], bay => pointBounds(bay.polygon), 64);
     const tiles = new Map();
     const cover = [], posts = [], parkPosts = [];
     const meshes = [];
@@ -2541,6 +2542,14 @@ export class Map3DView {
     const openingsFor = (points, metadata, base, minHeight, height) => {
       const openings = [], upperOpenings = [];
       let top = minHeight;
+      for (const bay of this.gasBayIndex.query(pointBounds(points))) {
+        const overlap = polygonClipping.intersection([points], [bay.polygon]);
+        if (!overlap.length) continue;
+        const edge = this.edges.get(bay.edge);
+        openings.push([bay.polygon]);
+        for (const polygon of overlap) for (const ring of polygon) for (const [x, y] of ring)
+          top = Math.max(top, surfacePose(this, edge, { x, y }, 0).height + 5.2 - base);
+      }
       // shortcut: openings use sampled road heights and estimated clearance until surveyed geometry is available.
       for (const edge of this.groundMap.roadIndex.query(pointBounds(points))) {
         const roadLevel = Math.max(Number(edge.layer) || 0, isElevatedRoad(edge) ? 1 : 0);
@@ -2702,7 +2711,9 @@ export class Map3DView {
         }
         geometry.dispose();
       };
-      if (metadata?.model) {
+      const gasOpening = this.gasBayIndex.query(pointBounds(points))
+        .some(bay => polygonClipping.intersection([points], [bay.polygon]).length);
+      if (metadata?.model && !gasOpening) {
         const indexed = new THREE.BufferGeometry();
         indexed.setAttribute("position", new THREE.Float32BufferAttribute(metadata.model.positions, 3));
         indexed.setIndex(metadata.model.indices);
@@ -3107,6 +3118,51 @@ export class Map3DView {
     }
   }
   buildMarkers() {
+    const gasBays = this.data?.gas_bays ?? [];
+    if (gasBays.length) {
+      const positions = [];
+      const pavementMaterial = new THREE.MeshStandardMaterial({ color: "#596564", roughness: 1 });
+      const canopyMaterial = new THREE.MeshStandardMaterial({ color: "#e5e9e3", roughness: .8 });
+      const pumpMaterial = new THREE.MeshStandardMaterial({ color: "#d88735", roughness: .7 });
+      const canopyGeometry = new THREE.BoxGeometry(8, .3, 11);
+      const pillarGeometry = new THREE.BoxGeometry(.3, 4, .3);
+      const pumpGeometry = new THREE.BoxGeometry(1, 1.5, .7);
+      this.resources.push(pavementMaterial, canopyMaterial, pumpMaterial, canopyGeometry, pillarGeometry, pumpGeometry);
+      for (const bay of gasBays) {
+        const edge = this.edges.get(bay.edge), [a, b, c, d] = bay.polygon;
+        const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2));
+        const at = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+        const vertex = point => [point[0],
+          surfacePose(this, edge, { x: point[0], y: point[1] }, bay.heading).height + .04, point[1]];
+        for (let i = 0; i < steps; i++) {
+          const t = i / steps, u = (i + 1) / steps;
+          const left = vertex(at(a, b, t)), nextLeft = vertex(at(a, b, u));
+          const right = vertex(at(d, c, t)), nextRight = vertex(at(d, c, u));
+          positions.push(...left, ...nextLeft, ...right, ...nextLeft, ...nextRight, ...right);
+        }
+        const group = new THREE.Group();
+        const [x, y] = bay.point;
+        group.position.set(x, surfacePose(this, edge, { x, y }, bay.heading).height, y);
+        group.rotation.y = -bay.heading;
+        const canopy = new THREE.Mesh(canopyGeometry, canopyMaterial);
+        canopy.position.y = 4;
+        group.add(canopy);
+        for (const side of [-1, 1]) {
+          const pillar = new THREE.Mesh(pillarGeometry, canopyMaterial);
+          pillar.position.set(0, 2, side * 5);
+          const pump = new THREE.Mesh(pumpGeometry, pumpMaterial);
+          pump.position.set(0, .75, side * 4.3);
+          group.add(pillar, pump);
+        }
+        group.name = `forecourt-${bay.id}`;
+        this.scene.add(group);
+      }
+      const pavement = new THREE.BufferGeometry();
+      pavement.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+      pavement.computeVertexNormals();
+      this.resources.push(pavement);
+      this.scene.add(new THREE.Mesh(pavement, pavementMaterial));
+    }
     const depot = this.stops.find(stop => stop.id === "depot");
     const templates = depot ? [depot, depot] : this.stops.slice(0, 1);
     this.markers = templates.map((stop, index) => {
@@ -3133,6 +3189,34 @@ export class Map3DView {
       this.scene.add(marker);
       return { stop, marker, ring, beacon, dynamic: !depot || index === 1, positionKey: null };
     });
+    const fuelStations = this.stops.filter(stop => stop.kind === "fuel" || stop.id.startsWith("fuel-"));
+    if (fuelStations.length) {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 256;
+      const c = canvas.getContext("2d");
+      c.scale(4, 4);
+      c.fillStyle = "#d88735"; c.beginPath(); c.arc(32, 32, 29, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = "#13252b"; c.lineWidth = 4; c.stroke();
+      c.strokeStyle = "#ffffff"; c.lineWidth = 5; c.lineCap = "round"; c.lineJoin = "round";
+      c.beginPath(); c.rect(20, 17, 18, 31);
+      c.moveTo(24, 23); c.lineTo(34, 23);
+      c.moveTo(38, 22); c.lineTo(44, 27); c.lineTo(44, 40); c.lineTo(40, 40);
+      c.moveTo(16, 49); c.lineTo(43, 49); c.stroke();
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      const material = new THREE.SpriteMaterial({ map: texture, transparent: true });
+      this.resources.push(texture, material);
+      for (const stop of fuelStations) {
+        const [x, y] = stop.point;
+        const edge = this.edges.get(stop.edge);
+        const height = edge ? surfacePose(this, edge, { x, y }, 0).height : terrainHeight(this.elevation, x, y);
+        const marker = new THREE.Sprite(material);
+        marker.name = stop.id;
+        marker.position.set(x, height + 5, y);
+        marker.scale.set(8, 8, 1);
+        this.scene.add(marker);
+      }
+    }
     this.label = document.createElement("div");
     this.label.className = "world-label";
     this.label.hidden = true;

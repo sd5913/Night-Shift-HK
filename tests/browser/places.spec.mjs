@@ -17,7 +17,7 @@ test("the map renders estate, car park, hotel and close-up block labels", async 
     expect(estate[0].zh).toBe(zh);
   }
   const result = await page.evaluate(async () => {
-    const { MapView } = await import("/map.mjs?v=pedestrian-network-1");
+    const { MapView } = await import("/map.mjs?v=gas-forecourts-1");
     const labels = [
       { kind: "estate", name: "Sorrento", zh: "擎天半島", point: [0, 0] },
       { kind: "carpark", name: "Car Park", zh: "停車場", point: [100, 0] },

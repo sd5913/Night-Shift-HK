@@ -1,5 +1,5 @@
-import { RoadNetwork, project } from "./physics.mjs?v=tunnel-clearance-1";
-import { surfacePose, surfaceSegments } from "./elevation.mjs?v=tunnel-clearance-1";
+import { RoadNetwork, project } from "./physics.mjs?v=gas-forecourts-1";
+import { surfacePose, surfaceSegments } from "./elevation.mjs?v=gas-forecourts-1";
 import { straightJoin } from "./straight-lines.mjs";
 import { bayIntervals } from "./taxi-bays.mjs";
 import { SpatialGrid, pointBounds } from "./spatial-grid.mjs";
@@ -51,7 +51,7 @@ const physicalKey = edge => `${edge.width ?? edge.kind}:${[edge.a, edge.b].sort(
 export class CollisionLines {
   constructor(data) {
     this.roads = new RoadNetwork(data);
-    this.bays = data.taxi_bays ?? [];
+    this.bays = [...(data.taxi_bays ?? []), ...(data.gas_bays ?? [])];
   }
   all() {
     if (this.lines) return this.lines;

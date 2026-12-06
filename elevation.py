@@ -159,6 +159,20 @@ def _blended_surface(nodes, heights, start, end, point, profile, junctions, edge
     return height, gx, gy
 
 
+def terrain_height(elevation, point):
+    grid = elevation.get("terrain") if elevation else None
+    if not grid:
+        return 0.0
+    x, y = point
+    u = max(0, min(grid["width"] - 1, (x - grid["origin"][0]) / grid["spacing"]))
+    v = max(0, min(grid["height"] - 1, (y - grid["origin"][1]) / grid["spacing"]))
+    i, j = min(math.floor(u), grid["width"] - 2), min(math.floor(v), grid["height"] - 2)
+    a, b = j * grid["width"] + i, (j + 1) * grid["width"] + i
+    dx, dy, values = u - i, v - j, grid["values"]
+    return ((1 - dx) * values[a] + dx * values[a + 1]) * (1 - dy) + (
+        (1 - dx) * values[b] + dx * values[b + 1]) * dy
+
+
 def surface_pose(nodes, heights, edge, point, heading, profiles=None, junctions=None, pieces=None):
     if not heights:
         return {"height": 0.0, "grade": 0.0, "pitch": 0.0}

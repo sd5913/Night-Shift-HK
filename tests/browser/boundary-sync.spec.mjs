@@ -4,7 +4,7 @@ test("handbrake slide trails pass server movement validation", async ({ page }) 
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   const slips = await page.evaluate(async () => {
-    const { RoadNetwork, stepCar } = await import("/physics.mjs?v=closure-barriers-1");
+    const { RoadNetwork, stepCar } = await import("/physics.mjs?v=gas-forecourts-1");
     const roads = new RoadNetwork(await (await fetch("/api/map")).json());
     let state = await (await fetch("/api/sessions", { method: "POST" })).json();
     const send = async command => {

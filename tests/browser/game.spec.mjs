@@ -34,6 +34,31 @@ test("reduced motion starts the shift without the story animation", async ({ pag
   await expect(page.locator("#welcome")).not.toBeVisible();
 });
 
+test("recovery opens the garage at a Mong Kok gas station", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("night-shift-hk.settings.v1", JSON.stringify({
+    defaultView: "2d", reducedMotion: true,
+  })));
+  await page.goto("/");
+  await expect(page.locator("#start")).toBeEnabled();
+  await page.locator("#start").click();
+  await page.locator("#garage").click();
+  const [response] = await Promise.all([
+    page.waitForResponse(response => response.url().includes("/commands")
+      && response.request().postDataJSON()?.command?.action === "recover"),
+    page.locator("#recover").click(),
+  ]);
+  expect(response.ok()).toBe(true);
+  const state = await response.json();
+  expect(state.gas_station_ready).toBe(true);
+  expect(state.garage_ready).toBe(true);
+  await expect(page.locator("#garage-dialog")).toBeVisible();
+  await expect(page.locator("#refuel")).toContainText("$1 per %");
+  await page.locator("#garage-close").click();
+  await expect(page.locator("#garage-dialog")).not.toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page.locator("#garage-dialog")).not.toBeVisible();
+});
+
 test("the in-game reduced motion setting also skips the story", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.addInitScript(() => localStorage.setItem("night-shift-hk.settings.v1", JSON.stringify({
@@ -61,7 +86,7 @@ test("the complete story fades to black and pulls the 3D camera back before star
   await page.goto("/");
   await expect(page.locator("#start")).toBeEnabled();
   await page.evaluate(async () => {
-    const { Map3DView } = await import("/map3d.mjs?v=advert-face-wear-1");
+    const { Map3DView } = await import("/map3d.mjs?v=gas-forecourts-1");
     const render = Map3DView.prototype.render;
     window.introCameraDistances = [];
     Map3DView.prototype.render = function (...args) {
